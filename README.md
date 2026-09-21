@@ -38,15 +38,31 @@ automation:
 - **Apify** — read post bodies, comment threads and engager lists without cookies
 - **Pixfaro** — generate post images
 
-To enable any of them, copy the template and fill in what you have:
+The `.env` at `vendor/linkedin-skills/.env` is already created (gitignored,
+`chmod 600`) with every key commented out, and `requests` + `python-dotenv` are
+installed. Uncomment the lines you have keys for, then verify:
 
 ```bash
-cp vendor/linkedin-skills/.env.example vendor/linkedin-skills/.env
-python3 -m pip install -r vendor/linkedin-skills/requirements.txt
-python3 vendor/linkedin-skills/scripts/selftest.py   # shows what is wired up
+python3 vendor/linkedin-skills/scripts/check_config.py   # live: actually calls each API
+python3 vendor/linkedin-skills/scripts/selftest.py       # per-skill: what is wired up
 ```
 
-`.env` is gitignored. Keep it that way.
+**Do not copy `.env.example` to `.env` unedited.** `check_config.py --offline`
+only validates the *shape* of a key, so the template's placeholders
+(`sk_your_key_here`, `apify_api_your_token_here`) pass every check and the
+report comes back fully green, including `publish backend: publora`. The skills
+would then believe publishing was wired. Always run the **live** check — without
+`--offline` — after adding real keys.
+
+**These APIs are unreachable from a Claude Code web/cloud session.** The remote
+environment's network policy rejects CONNECT to `api.apify.com`,
+`api.publora.com` and `api.pixfaro.com` with a 403, before any key is sent, so
+real keys make no difference there. Run the skills from a local clone, or widen
+the environment's network policy
+([docs](https://code.claude.com/docs/en/claude-code-on-the-web)).
+
+Keys pasted into a chat persist in the session transcript — write them into
+`.env` directly instead.
 
 ### Worth knowing before you use these
 
