@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 
 STORAGE = os.environ.get("HA_STORAGE", "/homeassistant/.storage/core.config_entries")
 OPTIONS = os.environ.get("OPTIONS_FILE", "/data/options.json")
+KEYCACHE = os.environ.get("KEY_CACHE", "/data/keys.json")
 POLL_SECONDS = 10
 
 
@@ -432,7 +433,7 @@ class Bridge:
         for dc in devices_cfg:
             cr = storage.get(dc["entry_id"])
             if not cr:
-                log("no Tuya Local entry", dc["entry_id"], "for", dc["name"], "- skipped")
+                log("no saved keys for", dc["entry_id"], "for", dc["name"], "- skipped")
                 continue
             self.devices[dc["key"]] = Device(dc, cr, self)
         groups = {}
@@ -473,7 +474,30 @@ class Bridge:
         self.mq.loop_stop()
 
 
-def read_storage(path):
+def read_storage(path, cache_path=KEYCACHE):
+    """Keys from Tuya Local entries, kept in a private cache in /data so the bridge keeps
+    working after those entries are deleted. A live entry always wins over the cache."""
+    out = {}
+    try:
+        with open(cache_path) as f:
+            out.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    try:
+        out.update(_read_entries(path))
+    except (OSError, ValueError, KeyError) as e:
+        log("could not read Tuya Local entries:", e, "- using saved keys")
+    try:
+        tmp = cache_path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(out, f)
+        os.replace(tmp, cache_path)
+    except OSError as e:
+        log("could not save keys:", e)
+    return out
+
+
+def _read_entries(path):
     with open(path) as f:
         entries = json.load(f)["data"]["entries"]
     out = {}

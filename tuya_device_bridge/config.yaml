@@ -1,11 +1,12 @@
 name: Tuya Device Bridge
-version: "1.0.0"
+version: "1.1.0"
 slug: tuya_device_bridge
 url: https://github.com/jojoschauss/personal/tree/ha-apps
 description: >-
   One steady local connection per Tuya device (both house door locks share one gateway
   connection), offered to Home Assistant over MQTT with the same entity IDs Tuya Local used.
-  Keys and addresses are read from the existing Tuya Local entries (read-only).
+  Keys and addresses are read once from the Tuya Local entries (read-only) and kept
+  in the app's private data folder, so those entries can be deleted afterwards.
 arch:
   - amd64
   - aarch64
