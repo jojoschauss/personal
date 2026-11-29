@@ -1,0 +1,52 @@
+name: Tuya Device Bridge
+version: "1.0.0"
+slug: tuya_device_bridge
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  One steady local connection per Tuya device (both house door locks share one gateway
+  connection), offered to Home Assistant over MQTT with the same entity IDs Tuya Local used.
+  Keys and addresses are read from the existing Tuya Local entries (read-only).
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+services:
+  - mqtt:need
+map:
+  - homeassistant_config:ro
+options:
+  devices:
+    - entry_id: 01M16ZMBMR2Q159SME5R30M0S7
+      profile: lock
+      key: front_door
+      name: Front door
+      offline_after: 180
+    - entry_id: 01M16ZNKSJ34BJ8PG8PWT5NHN9
+      profile: lock
+      key: garage_door
+      name: Garage side door
+      offline_after: 180
+    - entry_id: 01M7J68FV7K9J9RXA1YP1FMBHS
+      profile: plug
+      key: sewer_pump
+      name: Sewer Pump
+      switch_name: Switch
+      current_unit: A
+      offline_after: 600
+    - entry_id: 01M7J696C8DB9EJ5X683KA2APM
+      profile: plug
+      key: well_pump
+      name: Well pump
+      current_unit: mA
+      offline_after: 600
+schema:
+  devices:
+    - entry_id: str
+      profile: list(lock|plug)
+      key: match(^[a-z0-9_]+$)
+      name: str
+      switch_name: str?
+      current_unit: list(A|mA)?
+      offline_after: int(30,3600)?
