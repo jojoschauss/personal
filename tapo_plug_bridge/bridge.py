@@ -232,12 +232,15 @@ class Plug:
         with self.lock:
             if self.desired is not None:
                 return
-        weak = self.rssi is not None and self.rssi <= int(self.cfg.get("rejoin_below_rssi", -65))
+        threshold = int(self.cfg.get("rejoin_below_rssi", -65))
         dropping = self.reconnects > self.reconnects_at_rejoin
+        # A good signal is never rebooted, drops or not. Drops only count when the
+        # plug gives no signal reading at all.
+        needed = (self.rssi <= threshold) if self.rssi is not None else dropping
         self.bridge.rejoins[self.key] = slot
         self.bridge.save_rejoins()
-        if not (weak or dropping):
-            log(self.key, "rejoin skipped: signal", self.rssi, "dBm and no drops since the last one")
+        if not needed:
+            log(self.key, "rejoin skipped: signal", self.rssi, "dBm is fine (threshold", threshold, "dBm)")
             return
         log(self.key, "rejoining Wi-Fi (soft reboot): signal", self.rssi, "dBm,",
             self.reconnects - self.reconnects_at_rejoin, "drops since the last rejoin")
