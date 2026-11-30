@@ -1,0 +1,40 @@
+name: Tapo Plug Bridge
+version: "1.0.0"
+slug: tapo_plug_bridge
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Tolerant local control for Tapo plugs with poor Wi-Fi. Connects straight to each plug
+  (no discovery broadcast), keeps the last state through drops, and keeps retrying a
+  requested on/off until the plug confirms it. Logins are read once from the tplink_tpap
+  entries (read-only) and kept in the app's private data folder.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+services:
+  - mqtt:need
+map:
+  - homeassistant_config:ro
+options:
+  plugs:
+    - entry_id: 01M8D5Q0NWV3PTAKHY62AAG3Y2
+      key: christmas_lights
+      name: Christmas lights
+      entity_id: switch.christmas_lights
+      icon: mdi:string-lights
+    - entry_id: 01M8D5QVR0EJ800PBFDWB1W003
+      key: sun_room_speaker_plug
+      name: Sun Room speaker plug
+      entity_id: switch.sun_room_speaker_plug
+      icon: mdi:speaker
+schema:
+  plugs:
+    - entry_id: str
+      key: match(^[a-z0-9_]+$)
+      name: str
+      entity_id: str?
+      icon: str?
+      offline_after: int(60,86400)?
+      request_ttl: int(60,86400)?
