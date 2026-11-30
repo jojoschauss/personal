@@ -218,7 +218,7 @@ class Device:
 
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "Tuya",
-                "model": self.creds.get("type", ""), "sw_version": "Tuya bridge 1.0",
+                "model": self.creds.get("type", ""), "sw_version": "Tuya bridge 1.2",
                 "via_device": None}
 
     def discovery(self):
@@ -281,6 +281,10 @@ class Device:
         self.dps.update(new)
         self.last_contact = time.time()
         return True
+
+    def touch(self):
+        """The gateway reports this sub-device online, even though it sent no new data."""
+        self.last_contact = time.time()
 
     def command(self, what, val):
         try:
@@ -424,6 +428,159 @@ class Link(threading.Thread):
             self.bridge.wake.clear()
 
 
+class GatewayLink(Link):
+    """A Tuya gateway with sleepy battery sub-devices (the house door locks).
+
+    The locks sleep and often ignore a status poll. Treating that as a broken connection
+    made the bridge reconnect to the gateway every minute or two, and a blocking request
+    that timed out made tinytuya drop the socket as well. Here:
+      - the gateway's own liveness is judged by keep-alive replies, not by the locks;
+      - everything is sent without waiting (nowait) and replies are read as they arrive,
+        so a sleeping lock never times out a request on the shared socket;
+      - lock changes are taken from the updates the gateway pushes, with a gentle
+        status request every few minutes as a backstop;
+      - the gateway's online list keeps a sleeping lock "available".
+    """
+    HEARTBEAT_SECONDS = 15
+    STATUS_SECONDS = 120
+    ONLINE_QUERY_SECONDS = 60
+    SILENT_LIMIT = 60          # no reply from the gateway for this long = reconnect
+
+    def open(self):
+        import tinytuya
+        d = tinytuya.Device(self.dev_id, self.host, self.key, version=self.version, persist=True)
+        d.set_socketTimeout(2)
+        d.set_socketRetryLimit(1)
+        self.subs, self.by_obj, self.by_cid = {}, {}, {}
+        for dv in self.devices:
+            cid = dv.creds["device_cid"]
+            sub = tinytuya.Device(cid, cid=cid, parent=d)
+            self.subs[dv.cfg["key"]] = sub
+            self.by_obj[id(sub)] = dv
+            self.by_cid[cid] = dv
+        r = d.heartbeat(nowait=False)
+        if isinstance(r, dict) and r.get("Err"):
+            d.close()
+            return False
+        self.conn = d
+        self.seen = time.time()
+        now = time.time()
+        self.next_hb, self.next_status, self.next_online = now + self.HEARTBEAT_SECONDS, now, now
+        return True
+
+    def route(self, r):
+        """Hand one message from the gateway to the right lock."""
+        if not isinstance(r, dict):
+            return
+        data = r.get("data") if isinstance(r.get("data"), dict) else {}
+        online = data.get("online")
+        if isinstance(online, list):
+            for cid in online:
+                if cid in self.by_cid:
+                    self.by_cid[cid].touch()
+        dv = None
+        if r.get("device") is not None:
+            dv = self.by_obj.get(id(r["device"]))
+        if dv is None:
+            dv = self.by_cid.get(r.get("cid") or data.get("cid"))
+        if dv is not None and r.get("dps"):
+            before = dv.state_fn(dv.dps, dv.cfg).get("lock") if dv.dps else None
+            dv.absorb(r["dps"])
+            after = dv.state_fn(dv.dps, dv.cfg).get("lock")
+            if after != before:
+                log(dv.cfg["key"], "reports", after)
+            dv.publish()
+
+    def drain(self, until):
+        """Read whatever the gateway sends until `until`, or until a command is queued."""
+        while time.time() < until and not self.bridge.stop:
+            if any(d.pending for d in self.devices):
+                return True
+            r = self.conn.receive()
+            if self.conn.raw_recv:
+                self.seen = time.time()
+            if isinstance(r, dict) and r.get("Err"):
+                return False
+            self.route(r)
+        return True
+
+    def send(self, what, fn):
+        r = fn()
+        if isinstance(r, dict) and r.get("Err"):
+            log(", ".join(d.cfg["name"] for d in self.devices), what, "not sent:", r.get("Error"))
+            return False
+        return True
+
+    def run(self):
+        names = ", ".join(d.cfg["name"] for d in self.devices)
+        backoff = 3
+        while not self.bridge.stop:
+            if not self.conn:
+                try:
+                    up = self.open()
+                except Exception as e:  # noqa: BLE001
+                    log(names, "connect error:", e)
+                    up = False
+                if not up:
+                    if any(d.connected for d in self.devices):
+                        log(names, "gateway not answering; keeping last known state and retrying")
+                    self.mark(False)
+                    time.sleep(backoff)
+                    backoff = min(backoff * 2, 60)
+                    continue
+                log(names, "gateway connected on protocol", self.version)
+                self.mark(True)
+                backoff = 3
+            ok = True
+            try:
+                now = time.time()
+                for dv in self.devices:
+                    todo = dv.take_pending()
+                    if todo:
+                        t = self.target(dv)
+                        if len(todo) > 1:
+                            ok = self.send("command", lambda: t.set_multiple_values(todo, nowait=True))
+                        else:
+                            k, v = next(iter(todo.items()))
+                            ok = self.send("command", lambda: t.set_value(k, v, nowait=True))
+                        if not ok:
+                            break
+                        dv.done_pending(todo)
+                        log(dv.cfg["key"], "sent", todo)
+                if ok and now >= self.next_hb:
+                    ok = self.send("keep-alive", lambda: self.conn.heartbeat(nowait=True))
+                    self.next_hb = now + self.HEARTBEAT_SECONDS
+                if ok and now >= self.next_online:
+                    ok = self.send("online query", lambda: self.conn.subdev_query(nowait=True))
+                    self.next_online = now + self.ONLINE_QUERY_SECONDS
+                if ok and now >= self.next_status:
+                    for dv in self.devices:
+                        sub = self.target(dv)
+                        if not self.send("status request", lambda: sub.status(nowait=True)):
+                            ok = False
+                            break
+                    self.next_status = now + self.STATUS_SECONDS
+                if ok:
+                    ok = self.drain(min(self.next_hb, self.next_online, self.next_status))
+                if ok and time.time() - self.seen > self.SILENT_LIMIT:
+                    log(names, "gateway silent for", self.SILENT_LIMIT, "s; reconnecting")
+                    ok = False
+            except Exception as e:  # noqa: BLE001
+                log(names, "error:", e)
+                ok = False
+            if not ok:
+                try:
+                    self.conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.conn = None
+                self.mark(False)
+                time.sleep(2)
+                continue
+            for d in self.devices:
+                d.publish()
+
+
 class Bridge:
     def __init__(self, devices_cfg, mqtt_cfg, storage):
         import paho.mqtt.client as mqtt
@@ -440,7 +597,7 @@ class Bridge:
         for d in self.devices.values():
             gk = (d.creds["host"], d.creds["device_id"]) if d.creds.get("device_cid") else (d.cfg["key"],)
             groups.setdefault(gk, []).append(d)
-        self.links = [Link(g, self) for g in groups.values()]
+        self.links = [(GatewayLink if g[0].creds.get("device_cid") else Link)(g, self) for g in groups.values()]
         self.mq = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="tuya-device-bridge")
         if mqtt_cfg.get("username"):
             self.mq.username_pw_set(mqtt_cfg["username"], mqtt_cfg.get("password"))
