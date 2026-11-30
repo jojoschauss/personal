@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 STORAGE = os.environ.get("HA_STORAGE", "/homeassistant/.storage/core.config_entries")
 OPTIONS = os.environ.get("OPTIONS_FILE", "/data/options.json")
 KEYCACHE = os.environ.get("KEY_CACHE", "/data/keys.json")
+REJOINS = os.environ.get("REJOINS_FILE", "/data/rejoins.json")
 
 POLL_SECONDS = 20          # read the plug this often while reachable
 RETRY_SECONDS = 5          # try this often while a request is waiting and the plug is away
@@ -65,11 +66,14 @@ class Plug:
         self.announced = False
         self.wake = asyncio.Event()
         self.auth_block_until = 0.0
+        self.after_rejoin = None
+        self.reconnects_at_rejoin = 0
+        self.last_fail_log = 0.0
 
     # ---------------------------------------------------------------- MQTT side
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "TP-Link",
-                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.0"}
+                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.1"}
 
     def publish(self):
         mq = self.bridge.mq
@@ -127,11 +131,18 @@ class Plug:
     # ---------------------------------------------------------------- plug side
     def build_config(self):
         from kasa import Credentials, DeviceConfig
+        from kasa.deviceconfig import DeviceConnectionParameters
         dc = self.saved.get("device_config")
-        cfg = DeviceConfig.from_dict(dc) if isinstance(dc, dict) else None
-        if cfg is None:
-            raise RuntimeError("no saved device config for this plug")
-        cfg.host = self.saved.get("host") or cfg.host
+        if isinstance(dc, dict):
+            cfg = DeviceConfig.from_dict(dc)
+            cfg.host = self.saved.get("host") or cfg.host
+        else:
+            # Only host + account saved: connect as a TPAP Tapo plug and let the
+            # transport read the plug's login settings over HTTP (no broadcast).
+            cfg = DeviceConfig(
+                host=self.saved["host"],
+                connection_type=DeviceConnectionParameters.from_values(
+                    "SMART.TAPOPLUG", "TPAP", login_version=2, https=False, http_port=80))
         cfg.timeout = CONNECT_TIMEOUT
         if self.saved.get("credentials_hash") and not cfg.credentials_hash:
             cfg.credentials_hash = self.saved["credentials_hash"]
@@ -187,6 +198,10 @@ class Plug:
             except Exception:  # noqa: BLE001
                 self.rssi = None
             self.last_contact = time.time()
+            if self.after_rejoin is not None:
+                log(self.key, "back after rejoin: signal", self.after_rejoin, "->", self.rssi, "dBm")
+                self.after_rejoin = None
+            await self.maybe_rejoin()
             return True
         except AuthenticationError as e:
             log(self.key, "login rejected; waiting", AUTH_BACKOFF // 60, "min before trying again:", e)
@@ -196,8 +211,44 @@ class Plug:
         except Exception as e:  # noqa: BLE001
             if self.connected:
                 log(self.key, "plug went away; keeping last state and retrying:", type(e).__name__)
+            elif time.time() - self.last_fail_log > 300:
+                # not reached yet: say why, at most every 5 minutes
+                log(self.key, "not reachable yet:", type(e).__name__, str(e)[:160])
+                self.last_fail_log = time.time()
             await self.drop()
             return False
+
+    async def maybe_rejoin(self):
+        """Twice a day, at quiet hours, soft-reboot a weak or dropping plug so it rejoins
+        Wi-Fi and gets a chance to pick a stronger extender. The plug keeps its on/off
+        setting through the reboot."""
+        hours = self.cfg.get("rejoin_hours", [3, 15])
+        if not hours:
+            return
+        now = datetime.now()
+        slot = now.strftime("%Y-%m-%d ") + str(now.hour)
+        if now.hour not in hours or self.bridge.rejoins.get(self.key) == slot:
+            return
+        with self.lock:
+            if self.desired is not None:
+                return
+        weak = self.rssi is not None and self.rssi <= int(self.cfg.get("rejoin_below_rssi", -65))
+        dropping = self.reconnects > self.reconnects_at_rejoin
+        self.bridge.rejoins[self.key] = slot
+        self.bridge.save_rejoins()
+        if not (weak or dropping):
+            log(self.key, "rejoin skipped: signal", self.rssi, "dBm and no drops since the last one")
+            return
+        log(self.key, "rejoining Wi-Fi (soft reboot): signal", self.rssi, "dBm,",
+            self.reconnects - self.reconnects_at_rejoin, "drops since the last rejoin")
+        self.after_rejoin = self.rssi
+        self.reconnects_at_rejoin = self.reconnects
+        try:
+            await asyncio.wait_for(self.dev.reboot(), CONNECT_TIMEOUT * 2)
+        except Exception as e:  # noqa: BLE001
+            log(self.key, "reboot request not confirmed:", type(e).__name__)
+        await self.drop()
+        self.reconnects_at_rejoin = self.reconnects
 
     async def run(self):
         while not self.bridge.stop:
@@ -223,6 +274,11 @@ class Bridge:
         self.stop = False
         self.loop = None
         self.plugs = {}
+        try:
+            with open(REJOINS) as f:
+                self.rejoins = json.load(f)
+        except (OSError, ValueError):
+            self.rejoins = {}
         for pc in plugs_cfg:
             saved = storage.get(pc["entry_id"])
             if not saved:
@@ -236,6 +292,13 @@ class Bridge:
         self.mq.on_message = self.on_message
         self.mq.reconnect_delay_set(1, 30)
         self.mqtt_cfg = mqtt_cfg
+
+    def save_rejoins(self):
+        try:
+            with open(REJOINS, "w") as f:
+                json.dump(self.rejoins, f)
+        except OSError:
+            pass
 
     def on_connect(self, client, userdata, flags, reason_code, properties=None):
         log("MQTT connected:", reason_code)
