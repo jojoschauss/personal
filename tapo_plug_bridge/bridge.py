@@ -40,6 +40,9 @@ RETRY_SECONDS = 5          # try this often while a request is waiting and the p
 IDLE_RETRY_SECONDS = 20    # try this often while the plug is away and nothing is waiting
 AUTH_BACKOFF = 900         # after a rejected login, wait this long (lockout protection)
 CONNECT_TIMEOUT = 4
+MAX_TRIES = 2              # rejoins in a row without improvement before a level is accepted
+IMPROVED_BY = 3            # dB better than before counts as an improvement
+WORSE_BY = 6               # dB worse than the accepted level starts rejoins again
 
 
 def log(*a):
@@ -73,7 +76,7 @@ class Plug:
     # ---------------------------------------------------------------- MQTT side
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "TP-Link",
-                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.1"}
+                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.2"}
 
     def publish(self):
         mq = self.bridge.mq
@@ -199,7 +202,7 @@ class Plug:
                 self.rssi = None
             self.last_contact = time.time()
             if self.after_rejoin is not None:
-                log(self.key, "back after rejoin: signal", self.after_rejoin, "->", self.rssi, "dBm")
+                self.judge_rejoin(self.after_rejoin, self.rssi)
                 self.after_rejoin = None
             await self.maybe_rejoin()
             return True
@@ -218,6 +221,26 @@ class Plug:
             await self.drop()
             return False
 
+    def judge_rejoin(self, before, after):
+        """Count a rejoin as a failure unless it improved the signal by IMPROVED_BY dB.
+        After MAX_TRIES failures in a row, accept the current level."""
+        rec = self.bridge.rejoins.get(self.key)
+        rec = rec if isinstance(rec, dict) else {}
+        if before is not None and after is not None and after >= before + IMPROVED_BY:
+            log(self.key, "back after rejoin: signal improved", before, "->", after, "dBm")
+            rec["tries"] = 0
+        else:
+            rec["tries"] = rec.get("tries", 0) + 1
+            log(self.key, "back after rejoin: signal", before, "->", after, "dBm, no real improvement",
+                f"({rec['tries']} of {MAX_TRIES})")
+            if rec["tries"] >= MAX_TRIES:
+                rec["accepted"] = after if after is not None else before
+                rec["tries"] = 0
+                log(self.key, "accepting", rec["accepted"], "dBm as this plug's normal signal;",
+                    "no more rejoins unless it gets", WORSE_BY, "dB worse")
+        self.bridge.rejoins[self.key] = rec
+        self.bridge.save_rejoins()
+
     async def maybe_rejoin(self):
         """Twice a day, at quiet hours, soft-reboot a weak or dropping plug so it rejoins
         Wi-Fi and gets a chance to pick a stronger extender. The plug keeps its on/off
@@ -227,23 +250,40 @@ class Plug:
             return
         now = datetime.now()
         slot = now.strftime("%Y-%m-%d ") + str(now.hour)
-        if now.hour not in hours or self.bridge.rejoins.get(self.key) == slot:
+        rec = self.bridge.rejoins.get(self.key)
+        if not isinstance(rec, dict):
+            rec = {}
+        if now.hour not in hours or rec.get("slot") == slot:
             return
         with self.lock:
             if self.desired is not None:
                 return
         threshold = int(self.cfg.get("rejoin_below_rssi", -65))
         dropping = self.reconnects > self.reconnects_at_rejoin
+        rec["slot"] = slot
+        accepted = rec.get("accepted")
+        if accepted is not None and self.rssi is not None and self.rssi <= accepted - WORSE_BY:
+            log(self.key, "signal", self.rssi, "dBm is clearly worse than the accepted", accepted,
+                "dBm; trying rejoins again")
+            accepted = rec["accepted"] = None
+            rec["tries"] = 0
         # A good signal is never rebooted, drops or not. Drops only count when the
-        # plug gives no signal reading at all.
+        # plug gives no signal reading at all. Once two rejoins in a row brought no
+        # real improvement, that level is accepted and the plug is left alone.
         needed = (self.rssi <= threshold) if self.rssi is not None else dropping
-        self.bridge.rejoins[self.key] = slot
+        if needed and accepted is not None:
+            log(self.key, "rejoin skipped: signal", self.rssi, "dBm, accepted level", accepted,
+                "dBm after", MAX_TRIES, "rejoins did not improve it")
+            needed = False
+        self.bridge.rejoins[self.key] = rec
         self.bridge.save_rejoins()
         if not needed:
-            log(self.key, "rejoin skipped: signal", self.rssi, "dBm is fine (threshold", threshold, "dBm)")
+            if accepted is None:
+                log(self.key, "rejoin skipped: signal", self.rssi, "dBm is fine (threshold", threshold, "dBm)")
             return
-        log(self.key, "rejoining Wi-Fi (soft reboot): signal", self.rssi, "dBm,",
-            self.reconnects - self.reconnects_at_rejoin, "drops since the last rejoin")
+        log(self.key, "rejoining Wi-Fi (soft reboot", rec.get("tries", 0) + 1, "of", MAX_TRIES,
+            "): signal", self.rssi, "dBm,", self.reconnects - self.reconnects_at_rejoin,
+            "drops since the last rejoin")
         self.after_rejoin = self.rssi
         self.reconnects_at_rejoin = self.reconnects
         try:
