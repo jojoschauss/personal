@@ -1,10 +1,10 @@
 name: Tuya Device Bridge
-version: "1.2.0"
+version: "1.3.0"
 slug: tuya_device_bridge
 url: https://github.com/jojoschauss/personal/tree/ha-apps
 description: >-
   One steady local connection per Tuya device (both house door locks share one gateway
-  connection), offered to Home Assistant over MQTT with the same entity IDs Tuya Local used.
+  connection; the main robot vacuum too), offered to Home Assistant over MQTT with the same entity IDs Tuya Local used.
   Keys and addresses are read once from the Tuya Local entries (read-only) and kept
   in the app's private data folder, so those entries can be deleted afterwards.
 arch:
@@ -42,10 +42,15 @@ options:
       name: Well pump
       current_unit: mA
       offline_after: 600
+    - entry_id: 01M7NWXJFXNKRDCXPSFSGHF796
+      profile: vacuum
+      key: robovacea
+      name: Vacuum
+      offline_after: 600
 schema:
   devices:
     - entry_id: str
-      profile: list(lock|plug)
+      profile: list(lock|plug|vacuum)
       key: match(^[a-z0-9_]+$)
       name: str
       switch_name: str?

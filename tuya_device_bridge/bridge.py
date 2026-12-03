@@ -190,9 +190,140 @@ def entities_plug(dev):
     ]
 
 
+# ---- Robot vacuum (RoboVac on the Tuya "Robot vacuum" data model, as Tuya Local's
+# abir_x9_vacuum profile). Entity IDs match the ones Tuya Local made (vacuum.robovacea...).
+VAC_STATUS = {  # DP5 -> (Tuya Local status attribute, Home Assistant vacuum state)
+    "standby": ("standby", "idle"), "sleep": ("sleep", "idle"),
+    "smart": ("smart", "cleaning"), "zone_clean": ("zone", "cleaning"), "part_clean": ("partial", "cleaning"),
+    "cleaning": ("cleaning", "cleaning"), "goto_pos": ("seeking_spot", "cleaning"),
+    "pos_arrived": ("located_spot", "cleaning"), "pos_unarrive": ("left_spot", "cleaning"),
+    "select_room": ("selecting_room", "cleaning"), "mapping": ("mapping", "cleaning"),
+    "mapping_done": ("mapping_done", "idle"), "paused": ("paused", "paused"),
+    "goto_charge": ("returning", "returning"), "charging": ("charging", "docked"),
+    "charge_done": ("charged", "docked"), "seek_dust_bucket": ("seek_dust_bucket", "returning"),
+    "collecting_dust": ("collecting_dust", "docked"), "self_clean": ("self_clean", "docked"),
+}
+VAC_FAN = {"closed": "Off", "gentle": "Low", "normal": "Medium", "strong": "High"}
+VAC_MOP = {"closed": "off", "low": "low", "middle": "medium", "high": "high"}
+VAC_MODE = {"only_sweep": "sweep", "only_mop": "mop", "both_work": "sweep_and_mop"}
+VAC_FAULTS = {0: "ok", 1: "edge_brush", 2: "main_brush", 4: "left_wheel", 8: "right_wheel",
+              16: "dust_box", 32: "land_check", 64: "collision"}
+VAC_CMD = {"goto_charge": "return_to_base", "smart": "smart", "zone": "zone", "pose": "clean_spot",
+           "part": "partial", "select_room": "select_room"}
+VAC_SWITCHES = {"do_not_disturb": 25, "edge_cleaning": 101, "spiral_cleaning": 102}
+VAC_BUTTONS = {"reset_map": 13, "reset_edge_brush": 18, "reset_roll_brush": 20,
+               "reset_filter": 22, "reset_duster_cloth": 24}
+
+
+def state_vacuum(dps, dev):
+    g = lambda k: dps.get(str(k))
+    status, ha = VAC_STATUS.get(g(5), (g(5), "idle"))
+    fault = g(28) or 0
+    if fault:
+        ha = "error"
+    out = {
+        "vacuum": {"state": ha, "fan_speed": VAC_FAN.get(g(9))},
+        "vacuum_attr": {"status": status, "activate": g(1), "pause": g(2),
+                        "command": VAC_CMD.get(g(4), g(4)), "fault_code": fault,
+                        "device_info": g(34)},
+        "battery": g(8), "cleaning_time": g(6), "cleaning_area": g(7),
+        "edge_brush_lifetime": g(17), "rolling_brush_lifetime": g(19), "filter_lifetime": g(21),
+        "duster_cloth_lifetime": g(23), "total_cleaning_area": g(29), "total_cleaning_times": g(30),
+        "total_cleaning_time": g(31), "volume": g(26),
+        "water_tank_adjustment": VAC_MOP.get(g(10)), "cleaning_mode": VAC_MODE.get(g(41)),
+        "mop_installed": None if g(40) is None else onoff(g(40) == "installed"),
+        "problem": onoff(bool(fault)), "fault": VAC_FAULTS.get(fault, str(fault)),
+    }
+    for k, dp in VAC_SWITCHES.items():
+        out[k] = onoff(g(dp))
+    return out
+
+
+def command_vacuum(what, val):
+    truth = {"ON": True, "OFF": False}
+    if what == "command":
+        return {"start": {1: True, 2: False}, "pause": {2: True}, "stop": {1: False},
+                "return_to_base": {4: "goto_charge"}, "clean_spot": {4: "pose"},
+                "locate": {11: True}}.get(val.lower())
+    if what == "fan_speed" and val in rev(VAC_FAN):
+        return {9: rev(VAC_FAN)[val]}
+    if what == "send_command":
+        # raw Tuya command: "smart", "goto_charge", "zone", "part", "select_room", ...
+        return {4: val} if val in VAC_CMD else None
+    if what == "water_tank_adjustment" and val in rev(VAC_MOP):
+        return {10: rev(VAC_MOP)[val]}
+    if what == "cleaning_mode" and val in rev(VAC_MODE):
+        return {41: rev(VAC_MODE)[val]}
+    if what == "volume":
+        return {26: max(0, min(100, int(float(val))))}
+    if what in VAC_SWITCHES and val in truth:
+        return {VAC_SWITCHES[what]: truth[val]}
+    if what in VAC_BUTTONS and val == "PRESS":
+        return {VAC_BUTTONS[what]: True}
+    return None
+
+
+def entities_vacuum(dev):
+    k = dev["key"]
+    diag = {"entity_category": "diagnostic"}
+    cfg = {"entity_category": "config"}
+
+    def sensor(key, name, dp, extra):
+        return ("sensor", key, f"sensor.{k}_{key}", name, {**diag, **extra}, [dp])
+
+    out = [
+        ("vacuum", "vacuum", f"vacuum.{k}", None,
+         {"fan_speed_list": list(VAC_FAN.values()),
+          "supported_features": ["start", "stop", "pause", "return_home", "fan_speed",
+                                 "send_command", "locate", "clean_spot", "status"]}, [5]),
+        ("sensor", "battery", f"sensor.{k}_battery", "Battery",
+         {"device_class": "battery", "unit_of_measurement": "%", "state_class": "measurement"}, [8]),
+        sensor("cleaning_time", "Cleaning time", 6,
+               {"device_class": "duration", "unit_of_measurement": "min", "icon": "mdi:progress-clock"}),
+        sensor("cleaning_area", "Cleaning area", 7, {"device_class": "area", "unit_of_measurement": "m²"}),
+        sensor("edge_brush_lifetime", "Edge brush lifetime", 17,
+               {"device_class": "duration", "unit_of_measurement": "h", "icon": "mdi:broom"}),
+        sensor("rolling_brush_lifetime", "Rolling brush lifetime", 19,
+               {"device_class": "duration", "unit_of_measurement": "h", "icon": "mdi:broom"}),
+        sensor("filter_lifetime", "Filter life", 21, {"device_class": "duration", "unit_of_measurement": "h"}),
+        sensor("duster_cloth_lifetime", "Rag lifetime", 23, {"device_class": "duration", "unit_of_measurement": "h"}),
+        sensor("total_cleaning_area", "Total cleaning area", 29,
+               {"device_class": "area", "unit_of_measurement": "m²", "state_class": "total_increasing"}),
+        sensor("total_cleaning_times", "Total cleaning times", 30,
+               {"icon": "mdi:counter", "state_class": "total_increasing"}),
+        sensor("total_cleaning_time", "Total cleaning time", 31,
+               {"device_class": "duration", "unit_of_measurement": "min", "icon": "mdi:history",
+                "state_class": "total_increasing"}),
+        ("binary_sensor", "mop_installed", f"binary_sensor.{k}_mop_installed", "Mop installed",
+         {**diag, "icon": "mdi:water-plus", "payload_on": "ON", "payload_off": "OFF"}, [40]),
+        ("binary_sensor", "problem", f"binary_sensor.{k}_problem", "Problem",
+         {**diag, "device_class": "problem", "payload_on": "ON", "payload_off": "OFF"}, [28]),
+        ("select", "water_tank_adjustment", f"select.{k}_water_tank_adjustment", "Mopping",
+         {**cfg, "options": list(VAC_MOP.values())}, [10]),
+        ("select", "cleaning_mode", f"select.{k}_cleaning_mode", "Cleaning mode",
+         {**cfg, "options": list(VAC_MODE.values())}, [41]),
+        ("number", "volume", f"number.{k}_volume", "Volume",
+         {**cfg, "min": 0, "max": 100, "step": 1, "unit_of_measurement": "%"}, [26]),
+        ("switch", "do_not_disturb", f"switch.{k}_do_not_disturb", "Do not disturb", cfg, [25]),
+        ("switch", "edge_cleaning", f"switch.{k}_edge_cleaning", "Edge cleaning", {**cfg, "icon": "mdi:wall"}, [101]),
+        ("switch", "spiral_cleaning", f"switch.{k}_spiral_cleaning", "Spiral cleaning",
+         {**cfg, "icon": "mdi:rotate-right"}, [102]),
+        ("button", "reset_map", f"button.{k}_reset_map", "Reset map", {**cfg, "icon": "mdi:map-marker-remove"}, []),
+        ("button", "reset_edge_brush", f"button.{k}_reset_edge_brush", "Reset edge brush",
+         {**cfg, "device_class": "restart"}, []),
+        ("button", "reset_roll_brush", f"button.{k}_reset_roll_brush", "Reset roll brush",
+         {**cfg, "device_class": "restart"}, []),
+        ("button", "reset_filter", f"button.{k}_reset_filter", "Reset filter", {**cfg, "icon": "mdi:air-filter"}, []),
+        ("button", "reset_duster_cloth", f"button.{k}_reset_duster_cloth", "Reset rag life",
+         {**cfg, "device_class": "restart"}, []),
+    ]
+    return out
+
+
 PROFILES = {
     "lock": (entities_lock, lambda dps, dev: state_lock(dps), command_lock),
     "plug": (entities_plug, state_plug, command_plug),
+    "vacuum": (entities_vacuum, state_vacuum, command_vacuum),
 }
 
 
@@ -218,7 +349,7 @@ class Device:
 
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "Tuya",
-                "model": self.creds.get("type", ""), "sw_version": "Tuya bridge 1.2",
+                "model": self.creds.get("type", ""), "sw_version": "Tuya bridge 1.3",
                 "via_device": None}
 
     def discovery(self):
@@ -233,6 +364,15 @@ class Device:
             if comp == "event":
                 c["state_topic"] = f"{self.base}/event"
                 c["value_template"] = "{{ value_json | tojson }}"
+            elif comp == "vacuum":
+                # MQTT vacuums read a JSON state ({"state", "fan_speed"}) with no template
+                c["state_topic"] = f"{self.base}/vacuum"
+                c["json_attributes_topic"] = f"{self.base}/vacuum_attr"
+                c["command_topic"] = f"{self.base}/set/command"
+                c["set_fan_speed_topic"] = f"{self.base}/set/fan_speed"
+                c["send_command_topic"] = f"{self.base}/set/send_command"
+            elif comp == "button":
+                c["command_topic"] = f"{self.base}/set/{key}"
             else:
                 c["state_topic"] = f"{self.base}/state"
                 c["value_template"] = "{{ value_json.%s }}" % key
@@ -257,7 +397,11 @@ class Device:
                 mq.publish(f"homeassistant/{comp}/{self.uid}_{key}/config", json.dumps(cfg), retain=True)
                 self.announced.add(key)
         if self.dps:
-            mq.publish(f"{self.base}/state", json.dumps(self.state_fn(self.dps, self.cfg)), retain=True)
+            st = self.state_fn(self.dps, self.cfg)
+            for sub in ("vacuum", "vacuum_attr"):
+                if sub in st:
+                    mq.publish(f"{self.base}/{sub}", json.dumps(st.pop(sub)), retain=True)
+            mq.publish(f"{self.base}/state", json.dumps(st), retain=True)
         fresh = self.last_contact and (time.time() - self.last_contact) < self.offline_after
         mq.publish(f"{self.base}/availability", "online" if fresh else "offline", retain=True)
         mq.publish(f"{self.base}/link", "on" if self.connected else "off", retain=True)
