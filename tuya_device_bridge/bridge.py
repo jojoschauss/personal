@@ -346,6 +346,7 @@ class Device:
         ent, st, cmd = PROFILES[cfg["profile"]]
         self.entities, self.state_fn, self.command_fn = ent(cfg), st, cmd
         self.offline_after = float(cfg.get("offline_after", 600))
+        self.started = time.time()
 
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "Tuya",
@@ -402,7 +403,12 @@ class Device:
                 if sub in st:
                     mq.publish(f"{self.base}/{sub}", json.dumps(st.pop(sub)), retain=True)
             mq.publish(f"{self.base}/state", json.dumps(st), retain=True)
-        fresh = self.last_contact and (time.time() - self.last_contact) < self.offline_after
+        # 1.3.1: a bridge (re)start is not the device going away. Until the first contact,
+        # give it the same grace as a dropout instead of announcing "offline" at once:
+        # that flip made the Matter bridge rebuild the locks, and Google Home then
+        # reported the Garage side door as a newly added device.
+        since = self.last_contact or self.started
+        fresh = (time.time() - since) < self.offline_after
         mq.publish(f"{self.base}/availability", "online" if fresh else "offline", retain=True)
         mq.publish(f"{self.base}/link", "on" if self.connected else "off", retain=True)
         with self.lock:
@@ -769,8 +775,8 @@ class Bridge:
             ln.start()
         while not self.stop:
             time.sleep(1)
-        for d in self.devices.values():
-            self.mq.publish(f"{d.base}/availability", "offline", retain=True)
+        # 1.3.1: leave availability as it is on shutdown (an app update or restart is
+        # back within seconds); a device that really is gone goes offline after offline_after.
         time.sleep(0.5)
         self.mq.loop_stop()
 
