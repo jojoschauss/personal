@@ -1,10 +1,13 @@
 name: Voice Fallback installer
-version: "1.0.0"
+version: "1.1.0"
 slug: voice_fallback_installer
 url: https://github.com/jojoschauss/personal/tree/ha-apps
 description: >-
   Copies the Voice Fallback integration (one Assist agent that tries Gemini, then the
-  backup agent, when one fails or is busy) into config/custom_components, then stops.
+  backup agent, when one fails or is busy) and a patched MCP Assist 0.19.1 (waits and
+  retries when Groq's free tier says "try again in N s"; honest "busy" message; chat-log
+  fix for HA 2026.12) into config/custom_components, then stops. A Marketplace update of
+  MCP Assist replaces the patch.
   Start it once after installing or updating, then restart Home Assistant.
 arch:
   - amd64

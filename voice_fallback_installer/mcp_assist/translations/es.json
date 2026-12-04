@@ -1,0 +1,177 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configuracion del perfil",
+        "description": "Crea un nuevo perfil de agente con un nombre unico y personalidad.",
+        "data": {
+          "profile_name": "Nombre del perfil",
+          "server_type": "Tipo de servidor"
+        }
+      },
+      "server": {
+        "title": "Configuracion del servidor",
+        "description": "Configura la URL de tu servidor de inferencia y el puerto del servidor MCP.",
+        "data": {
+          "lmstudio_url": "URL del servidor",
+          "api_key": "Clave API",
+          "mcp_port": "Puerto del servidor MCP",
+          "hermes_url": "URL del servidor Hermes"
+        },
+        "data_description": {
+          "api_key": "Obligatoria para proveedores en la nube. Opcional para servidores locales (LM Studio, llama.cpp, Ollama, vLLM): déjala vacía salvo que el servidor requiera una clave."
+        }
+      },
+      "model": {
+        "title": "Modelo e instrucciones",
+        "description": "{server_info}",
+        "data": {
+          "model_name": "Nombre del modelo",
+          "system_prompt": "Instrucciones del sistema",
+          "technical_prompt": "Instrucciones tecnicas"
+        }
+      },
+      "advanced": {
+        "title": "Configuracion avanzada",
+        "description": "{advanced_info}",
+        "data": {
+          "temperature": "Temperatura",
+          "max_tokens": "Tokens de respuesta maximos",
+          "max_history": "Mensajes de historial maximos",
+          "max_iterations": "Iteraciones de herramientas maximas",
+          "control_home_assistant": "Controlar Home Assistant",
+          "response_mode": "Modo de respuesta",
+          "follow_up_phrases": "Frases de seguimiento",
+          "end_words": "Palabras para terminar conversacion",
+          "timeout": "Tiempo de espera de respuesta",
+          "thinking_mode": "Razonamiento",
+          "debug_mode": "Modo de depuracion",
+          "ollama_keep_alive": "Mantener Ollama activo",
+          "ollama_num_ctx": "Ventana de contexto de Ollama",
+          "clean_responses": "Limpiar respuestas para salida de voz",
+          "openclaw_agent_id": "ID de agente",
+          "openclaw_session_mode": "Modo de sesión",
+          "openclaw_session_key": "Clave de sesión / ID de sesión",
+          "hermes_session_key": "Clave de sesión de memoria",
+          "system_prompt": "Instrucciones del sistema"
+        },
+        "data_description": {
+          "openclaw_session_key": "Solo se usa cuando el Modo de sesión es 'Fixed'. Introduce una clave corta como 'main' o un ID de sesión completo como agent:main:main.",
+          "hermes_session_key": "Clave estable que delimita la memoria a largo plazo de Hermes para este perfil.",
+          "openclaw_agent_id": "El agente de OpenClaw que responde a las solicitudes de este perfil. Debe coincidir con un agente configurado en OpenClaw. El valor predeterminado es 'main'.",
+          "openclaw_session_mode": "'Per conversation' da a cada conversación de Home Assistant su propia sesión de OpenClaw, y las preguntas de seguimiento se quedan en ella. 'Fixed' envía todas las solicitudes a la única sesión indicada en Clave de sesión.",
+          "system_prompt": "Se envía a OpenClaw con cada solicitud como una instrucción de sistema adicional, por ejemplo para definir una personalidad. Déjalo vacío para usar las instrucciones propias del agente. La habitación del satélite de voz se añade automáticamente.",
+          "thinking_mode": "Controla el razonamiento de los modelos que piensan antes de responder. Desactivado es lo más rápido para voz. Predeterminado del servidor no envía nada. No todos los servidores lo respetan (poco fiable en LM Studio)."
+        }
+      },
+      "mcp_server": {
+        "title": "Configuracion compartida del servidor MCP",
+        "description": "Esta configuracion afecta a TODOS los perfiles. Los cambios aqui impactaran a cada agente de conversacion de MCP Assist.",
+        "data": {
+          "mcp_port": "Puerto del servidor MCP",
+          "search_provider": "Busqueda web",
+          "brave_api_key": "Clave API de Brave Search",
+          "searxng_url": "SearXNG URL",
+          "allowed_ips": "IPs/Rangos adicionales permitidos",
+          "enable_gap_filling": "Habilitar indice inteligente de entidades",
+          "max_entities_per_discovery": "Max entidades por busqueda (20-500)"
+        },
+        "data_description": {
+          "searxng_url": "Dirección de tu instancia de SearXNG, p. ej. http://192.168.1.10:8888. La salida JSON debe estar activada en su settings.yml (search: formats: json)."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "No se puede conectar al servidor de inferencia. Asegurate de que este funcionando y sea accesible.",
+      "no_models": "No hay modelos cargados en el servidor. Por favor, carga un modelo primero.",
+      "invalid_model": "El modelo especificado no esta disponible en el servidor.",
+      "invalid_port": "El puerto debe estar entre 1024 y 65535.",
+      "invalid_ip": "Formato de direccion IP o rango CIDR invalido. Usa valores separados por comas como: 172.30.0.0/16, 192.168.1.100",
+      "profile_name_required": "El nombre del perfil es obligatorio.",
+      "invalid_json": "Formato JSON invalido. Por favor, verifica la configuracion de tus servidores MCP.",
+      "invalid_api_key": "Clave API invalida. Por favor, verifica e intenta de nuevo.",
+      "auth_failed": "Autenticacion fallida. Por favor, verifica tu clave API.",
+      "unknown": "Ha ocurrido un error desconocido."
+    },
+    "abort": {
+      "already_configured": "Ya existe un perfil con este nombre. Por favor, elige un nombre diferente."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configuracion del perfil",
+        "description": "{server_info}",
+        "data": {
+          "profile_name": "Nombre del perfil",
+          "lmstudio_url": "URL del servidor",
+          "api_key": "Clave API",
+          "model_name": "Nombre del modelo",
+          "system_prompt": "Instrucciones del sistema",
+          "technical_prompt": "Instrucciones tecnicas",
+          "temperature": "Temperatura",
+          "max_tokens": "Tokens de respuesta maximos",
+          "max_history": "Mensajes de historial maximos",
+          "max_iterations": "Iteraciones de herramientas maximas",
+          "control_home_assistant": "Controlar Home Assistant",
+          "response_mode": "Modo de respuesta",
+          "follow_up_phrases": "Frases de seguimiento",
+          "end_words": "Palabras para terminar conversacion",
+          "timeout": "Tiempo de espera de respuesta",
+          "thinking_mode": "Razonamiento",
+          "debug_mode": "Modo de depuracion",
+          "ollama_keep_alive": "Mantener Ollama activo",
+          "ollama_num_ctx": "Ventana de contexto de Ollama",
+          "clean_responses": "Limpiar respuestas para salida de voz",
+          "openclaw_agent_id": "ID de agente",
+          "openclaw_session_mode": "Modo de sesión",
+          "openclaw_session_key": "Clave de sesión / ID de sesión",
+          "hermes_url": "URL del servidor Hermes",
+          "hermes_session_key": "Clave de sesión de memoria"
+        },
+        "data_description": {
+          "openclaw_session_key": "Solo se usa cuando el Modo de sesión es 'Fixed'. Introduce una clave corta como 'main' o un ID de sesión completo como agent:main:main.",
+          "hermes_session_key": "Clave estable que delimita la memoria a largo plazo de Hermes para este perfil.",
+          "openclaw_agent_id": "El agente de OpenClaw que responde a las solicitudes de este perfil. Debe coincidir con un agente configurado en OpenClaw. El valor predeterminado es 'main'.",
+          "openclaw_session_mode": "'Per conversation' da a cada conversación de Home Assistant su propia sesión de OpenClaw, y las preguntas de seguimiento se quedan en ella. 'Fixed' envía todas las solicitudes a la única sesión indicada en Clave de sesión.",
+          "api_key": "Obligatoria para proveedores en la nube. Opcional para servidores locales (LM Studio, llama.cpp, Ollama, vLLM): déjala vacía salvo que el servidor requiera una clave.",
+          "thinking_mode": "Controla el razonamiento de los modelos que piensan antes de responder. Desactivado es lo más rápido para voz. Predeterminado del servidor no envía nada. No todos los servidores lo respetan (poco fiable en LM Studio)."
+        }
+      },
+      "mcp_server": {
+        "title": "Configuracion compartida del servidor MCP",
+        "description": "Esta configuracion se comparte entre TODOS los perfiles",
+        "data": {
+          "mcp_port": "Puerto del servidor MCP",
+          "search_provider": "Busqueda web",
+          "brave_api_key": "Clave API de Brave Search",
+          "searxng_url": "SearXNG URL",
+          "allowed_ips": "IPs/Rangos adicionales permitidos",
+          "enable_gap_filling": "Habilitar indice inteligente de entidades",
+          "max_entities_per_discovery": "Max entidades por busqueda (20-500)"
+        },
+        "data_description": {
+          "searxng_url": "Dirección de tu instancia de SearXNG, p. ej. http://192.168.1.10:8888. La salida JSON debe estar activada en su settings.yml (search: formats: json)."
+        }
+      }
+    }
+  },
+  "entity": {
+    "conversation": {
+      "mcp_assist": {
+        "name": "{profile_name}"
+      }
+    }
+  },
+  "selector": {
+    "thinking_mode": {
+      "options": {
+        "default": "Predeterminado del servidor",
+        "off": "Desactivado",
+        "low": "Bajo",
+        "medium": "Medio",
+        "high": "Alto"
+      }
+    }
+  }
+}
