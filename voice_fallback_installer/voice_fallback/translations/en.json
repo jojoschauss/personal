@@ -1,0 +1,32 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Voice Fallback",
+        "description": "One Assist agent that tries the agents below in order and uses the first one that answers without an error.",
+        "data": {
+          "name": "Name",
+          "agents": "Agents to try, in order",
+          "timeout": "Seconds to wait for each agent"
+        }
+      }
+    },
+    "error": {
+      "need_two": "Pick at least two agents."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Voice Fallback",
+        "data": {
+          "agents": "Agents to try, in order",
+          "timeout": "Seconds to wait for each agent"
+        }
+      }
+    },
+    "error": {
+      "need_two": "Pick at least two agents."
+    }
+  }
+}

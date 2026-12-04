@@ -1,0 +1,12 @@
+{
+  "domain": "voice_fallback",
+  "name": "Voice Fallback",
+  "codeowners": ["@jojoschauss"],
+  "config_flow": true,
+  "dependencies": ["conversation"],
+  "documentation": "https://github.com/jojoschauss/personal",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "1.0.0"
+}

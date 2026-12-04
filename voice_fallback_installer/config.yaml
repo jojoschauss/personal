@@ -1,0 +1,16 @@
+name: Voice Fallback installer
+version: "1.0.0"
+slug: voice_fallback_installer
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Copies the Voice Fallback integration (one Assist agent that tries Gemini, then the
+  backup agent, when one fails or is busy) into config/custom_components, then stops.
+  Start it once after installing or updating, then restart Home Assistant.
+arch:
+  - amd64
+  - aarch64
+startup: once
+boot: manual
+init: false
+map:
+  - homeassistant_config:rw
