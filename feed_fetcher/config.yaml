@@ -1,0 +1,31 @@
+name: Feed Fetcher
+version: "1.0.0"
+slug: feed_fetcher
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Downloads public JSON feeds into the media folder on a schedule, for sensors that read
+  the file. Asks under its own name (no browser disguise), keeps the last good file when
+  a download fails, and slows right down when a site refuses it. First use: SaskPower's
+  outage feed for sensor.saskpower_outages_nearby.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+map:
+  - media:rw
+options:
+  user_agent: "SchaussHouse-FeedFetcher/1.0 (personal Home Assistant outage alert; github.com/jojoschauss/personal)"
+  feeds:
+    - name: SaskPower outages
+      url: https://www.saskpower.com/api/sitecore/Content/GetOutageJsonFile
+      path: wallpaper/saskpower/outages.json
+      every_minutes: 15
+schema:
+  user_agent: str
+  feeds:
+    - name: str
+      url: url
+      path: match(^[A-Za-z0-9_./-]+$)
+      every_minutes: int(5,1440)

@@ -14,3 +14,7 @@ under Settings > Apps > App store > Repositories.
   saved TPAP login (no discovery broadcast), keeps the last state through drops, and
   keeps retrying a requested on/off until the plug confirms it. Logins are read at
   runtime, read-only, from the existing tplink_tpap entries; none are stored here.
+- **feed_fetcher** — downloads public JSON feeds into the media folder on a schedule,
+  for sensors that read the file (first use: SaskPower's outage feed). Asks under its
+  own name, keeps the last good file when a download fails, and waits at least an hour
+  after a site refuses it.
