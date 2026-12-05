@@ -4,8 +4,9 @@ Home Assistant app repository. Add `https://github.com/jojoschauss/personal#ha-a
 under Settings > Apps > App store > Repositories.
 
 - **tuya_device_bridge** — one steady local connection per Tuya device (the two house
-  door locks share one gateway connection; also the sewer and well pump breakers and
-  the main robot vacuum), offered to Home Assistant over MQTT with
+  door locks share one gateway connection; also the sewer and well pump breakers,
+  the main robot vacuum and, since 1.4, the house thermostat moved over from the shop IPC
+  bridge with its entity IDs kept), offered to Home Assistant over MQTT with
   the same entity IDs Tuya Local used. Device IDs, keys and addresses are read at
   runtime, read-only, from the existing Tuya Local entries; none are stored here.
 - **tapo_plug_bridge** — tolerant local control for Tapo plugs with poor Wi-Fi

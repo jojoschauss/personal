@@ -14,6 +14,7 @@ Entity IDs match the ones Tuya Local used, so automations and dashboards keep wo
 """
 import json
 import os
+import random
 import signal
 import sys
 import threading
@@ -320,10 +321,164 @@ def entities_vacuum(dev):
     return out
 
 
+# ---- House thermostat (Vine TJ550, Tuya Local's vine_tj550_thermostat profile).
+# Moved here from the shop IPC bridge (Dec 2026). It keeps that bridge's unique IDs
+# (uid "house_thermostat_bridge"), entity IDs and state layout, so Home Assistant updates
+# the existing entities in place instead of making new ones.
+T_MODE_FROM = {"off": "off", "cool": "cool", "heat": "heat", "auto": "heat_cool", "emheat": "heat"}
+T_MODE_TO = {"off": "off", "cool": "cool", "heat": "heat", "heat_cool": "auto"}
+T_ACTION = {"idle": "idle", "heating": "heating", "cooling": "cooling", "aux_heating": "preheating",
+            "em_heating": "heating", "dehumidifier": "drying", "fan": "fan", "ventilation": "fan"}
+T_FAN = {"low": "low", "middle": "medium", "high": "high"}
+T_SWITCHES = [  # key, name, dp, category, icon
+    ("power", "Power", 1, None, "mdi:power"),
+    ("keytone", "Key tone", 7, "config", "mdi:volume-high"),
+    ("sleep", "Sleep", 9, "config", "mdi:power-sleep"),
+    ("anti_frost", "Anti-frost", 10, "config", "mdi:snowflake-alert"),
+    ("valve_check", "Valve check", 11, "config", "mdi:valve"),
+    ("child_lock", "Child lock", 40, "config", "mdi:lock"),
+    ("alarm", "Alarm", 101, "config", "mdi:alarm-light"),
+]
+T_TEMP_NUMBERS = [  # key, name, dp (C), dp (F), min, max
+    ("max_temperature", "Maximum temperature", 19, 18, 10, 40),
+    ("min_temperature", "Minimum temperature", 26, 20, 0, 30),
+    ("heat_temperature", "Heat temperature", 54, 55, 5, 37),
+    ("cool_temperature", "Cool temperature", 57, 59, 5, 37),
+]
+T_SELECTS = [  # key, name, dp, {dp value: label}, icon
+    ("presence", "Presence", 21, {"enter": "Home", "exit": "Away"}, "mdi:account-group"),
+    ("temperature_unit", "Temperature unit", 23, {"c": "Celsius", "f": "Fahrenheit"}, "mdi:thermometer"),
+    ("backlight_timeout", "Backlight timeout", 52, {"20s": "20 seconds", "1minute": "1 minute",
+                                                    "3minutes": "3 minutes"}, "mdi:clock-digital"),
+    ("fault_handling", "Fault handling", 58, {"close": "Turn off", "short": "Fuse", "permanent": "Brick"}, "mdi:fuse"),
+    ("ventilation", "Ventilation", 64, {"auto": "Auto", "on": "On", "circulation": "Circulate"}, "mdi:hvac"),
+]
+T_SENSORS = [  # key, name, dp, unit, device class, icon
+    ("time_remaining", "Time remaining", 42, "min", "duration", None),
+    ("fault_code", "Fault code", 45, None, None, "mdi:alert-circle-outline"),
+    ("average_temperature", "Average temperature", 107, "°F", "temperature", None),
+    ("average_heating", "Average heating", 108, "°F", "temperature", None),
+    ("average_cooling", "Average cooling", 109, "°F", "temperature", None),
+    ("heating_per_hour", "Heating per hour", 110, "min", "duration", None),
+    ("cooling_per_hour", "Cooling per hour", 111, "min", "duration", None),
+    ("emergency_heating_per_hour", "Emergency heating per hour", 112, "min", "duration", None),
+    ("aux_heating_per_hour", "Aux heating per hour", 113, "min", "duration", None),
+]
+
+
+def f_to_c(f):
+    return round((f - 32) * 5 / 9, 1)
+
+
+def c_to_f(c):
+    return c * 9 / 5 + 32
+
+
+def state_thermostat(dps, dev):
+    g = lambda k: dps.get(str(k))
+    fahrenheit = g(23) == "f"
+    mode = T_MODE_FROM.get(g(2))
+    if fahrenheit:
+        target = f_to_c(g(17) / 10) if g(17) is not None else None
+        current = f_to_c(g(29)) if g(29) is not None else None
+    else:
+        target = g(16) / 10 if g(16) is not None else None
+        current = g(24)
+    st = {"mode": mode, "action": "off" if mode == "off" else T_ACTION.get(g(3), "idle"),
+          "target": target, "current": current, "humidity": g(34), "fan": T_FAN.get(g(28))}
+    for key, _n, dp, _c, _i in T_SWITCHES:
+        st[key] = onoff(g(dp))
+    st["emergency_heat"] = None if g(2) is None else onoff(g(2) == "emheat")
+    st["aux_heat"] = None if g(3) is None else onoff(g(3) in ("aux_heating", "em_heating"))
+    st["problem"] = None if g(45) is None else onoff(g(45) != 0)
+    st["display"], st["display_brightness"] = onoff(g(6)), g(44)
+    for key, _n, dp_c, dp_f, _lo, _hi in T_TEMP_NUMBERS:
+        if fahrenheit:
+            st[key] = f_to_c(g(dp_f)) if g(dp_f) is not None else None
+        else:
+            st[key] = g(dp_c)
+    st["filter_lifetime"] = g(56)
+    for key, _n, dp, labels, _i in T_SELECTS:
+        st[key] = labels.get(g(dp))
+    for key, _n, dp, _u, _c, _i in T_SENSORS:
+        st[key] = g(dp)
+    return st
+
+
+def command_thermostat(what, val, dps=None):
+    dps = dps or {}
+    fahrenheit = dps.get("23") == "f"
+    truth = {"ON": True, "OFF": False}
+    if what == "mode":
+        return {2: T_MODE_TO[val]} if val in T_MODE_TO else None
+    if what == "temperature":
+        c = float(val)
+        return {17: int(round(c_to_f(c) * 10))} if fahrenheit else {16: int(round(c * 10))}
+    if what == "fan_mode":
+        return {28: rev(T_FAN)[val]} if val in rev(T_FAN) else None
+    if what == "emergency_heat":
+        return {2: "emheat" if truth[val] else "heat"} if val in truth else None
+    if what == "display":
+        return {6: truth[val]} if val in truth else None
+    if what == "display_brightness":
+        return {44: max(0, min(255, int(float(val))))}
+    if what == "filter_lifetime":
+        return {56: int(float(val))}
+    for key, _n, dp, _c, _i in T_SWITCHES:
+        if what == key:
+            return {dp: truth[val]} if val in truth else None
+    for key, _n, dp_c, dp_f, _lo, _hi in T_TEMP_NUMBERS:
+        if what == key:
+            c = float(val)
+            return {dp_f: int(round(c_to_f(c)))} if fahrenheit else {dp_c: int(round(c))}
+    for key, _n, dp, labels, _i in T_SELECTS:
+        if what == key:
+            return {dp: rev(labels)[val]} if val in rev(labels) else None
+    return None  # the factory-reset data point (39) is left out on purpose
+
+
+def entities_thermostat(dev):
+    out = [("climate", "climate", "climate.thermostat", None, {}, [2])]
+    for key, name, dp, cat, icon in T_SWITCHES:
+        extra = {"icon": icon}
+        if cat:
+            extra["entity_category"] = cat
+        out.append(("switch", key, f"switch.thermostat_{key}", name, extra, [dp]))
+    out.append(("switch", "emergency_heat", "switch.thermostat_emergency_heat", "Emergency heat",
+                {"icon": "mdi:fire-alert"}, [2]))
+    out.append(("light", "display", "light.thermostat_display", "Display",
+                {"entity_category": "config", "icon": "mdi:monitor-shimmer"}, [6]))
+    for key, name, dp_c, dp_f, lo, hi in T_TEMP_NUMBERS:
+        out.append(("number", key, f"number.thermostat_{key}", name,
+                    {"entity_category": "config", "min": lo, "max": hi, "step": 1, "mode": "box",
+                     "unit_of_measurement": "°C", "device_class": "temperature"}, [dp_c, dp_f]))
+    out.append(("number", "filter_lifetime", "number.thermostat_filter_lifetime", "Filter lifetime",
+                {"entity_category": "config", "icon": "mdi:air-filter", "min": 15, "max": 360, "step": 1,
+                 "mode": "box", "unit_of_measurement": "d", "device_class": "duration"}, [56]))
+    for key, name, dp, labels, icon in T_SELECTS:
+        out.append(("select", key, f"select.thermostat_{key}", name,
+                    {"entity_category": "config", "icon": icon, "options": list(labels.values())}, [dp]))
+    for key, name, dp, unit, dclass, icon in T_SENSORS:
+        extra = {"entity_category": "diagnostic"}
+        if unit:
+            extra.update({"unit_of_measurement": unit, "state_class": "measurement"})
+        if dclass:
+            extra["device_class"] = dclass
+        if icon:
+            extra["icon"] = icon
+        out.append(("sensor", key, f"sensor.thermostat_{key}", name, extra, [dp]))
+    out.append(("binary_sensor", "aux_heat", "binary_sensor.thermostat_aux_heat", "Aux heat",
+                {"entity_category": "diagnostic", "device_class": "running"}, [3]))
+    out.append(("binary_sensor", "problem", "binary_sensor.thermostat_problem", "Problem",
+                {"entity_category": "diagnostic", "device_class": "problem"}, [45]))
+    return out
+
+
 PROFILES = {
     "lock": (entities_lock, lambda dps, dev: state_lock(dps), command_lock),
     "plug": (entities_plug, state_plug, command_plug),
     "vacuum": (entities_vacuum, state_vacuum, command_vacuum),
+    "thermostat": (entities_thermostat, state_thermostat, command_thermostat),
 }
 
 
@@ -333,7 +488,8 @@ class Device:
 
     def __init__(self, cfg, creds, bridge):
         self.cfg, self.creds, self.bridge = cfg, creds, bridge
-        self.uid = "tuya_bridge_" + cfg["key"]
+        # "uid" lets a device keep the unique IDs another bridge gave it (the thermostat)
+        self.uid = cfg.get("uid") or ("tuya_bridge_" + cfg["key"])
         self.base = f"tuya_bridge/{cfg['key']}"
         self.dps = {}
         self.last_contact = 0.0
@@ -349,8 +505,9 @@ class Device:
         self.started = time.time()
 
     def device_info(self):
-        return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "Tuya",
-                "model": self.creds.get("type", ""), "sw_version": "Tuya bridge 1.3",
+        return {"identifiers": [self.uid], "name": self.cfg["name"],
+                "manufacturer": self.cfg.get("manufacturer") or "Tuya",
+                "model": self.cfg.get("model") or self.creds.get("type", ""), "sw_version": "Tuya bridge 1.4",
                 "via_device": None}
 
     def discovery(self):
@@ -374,6 +531,30 @@ class Device:
                 c["send_command_topic"] = f"{self.base}/set/send_command"
             elif comp == "button":
                 c["command_topic"] = f"{self.base}/set/{key}"
+            elif comp == "climate":
+                st, setp = f"{self.base}/state", f"{self.base}/set"
+                c.update({
+                    "modes": ["off", "heat", "cool", "heat_cool"],
+                    "mode_state_topic": st, "mode_state_template": "{{ value_json.mode }}",
+                    "mode_command_topic": f"{setp}/mode",
+                    "action_topic": st, "action_template": "{{ value_json.action }}",
+                    "temperature_state_topic": st, "temperature_state_template": "{{ value_json.target }}",
+                    "temperature_command_topic": f"{setp}/temperature",
+                    "current_temperature_topic": st, "current_temperature_template": "{{ value_json.current }}",
+                    "current_humidity_topic": st, "current_humidity_template": "{{ value_json.humidity }}",
+                    "fan_modes": ["low", "medium", "high"],
+                    "fan_mode_state_topic": st, "fan_mode_state_template": "{{ value_json.fan }}",
+                    "fan_mode_command_topic": f"{setp}/fan_mode",
+                    "json_attributes_topic": f"{self.base}/attributes",
+                    "temperature_unit": "C", "temp_step": 0.5, "precision": 0.5, "min_temp": 5, "max_temp": 37})
+            elif comp == "light":
+                st = f"{self.base}/state"
+                c.update({"command_topic": f"{self.base}/set/{key}", "state_topic": st,
+                          "state_value_template": "{{ value_json.%s }}" % key,
+                          "brightness_command_topic": f"{self.base}/set/{key}_brightness",
+                          "brightness_state_topic": st,
+                          "brightness_value_template": "{{ value_json.%s_brightness }}" % key,
+                          "brightness_scale": 255})
             else:
                 c["state_topic"] = f"{self.base}/state"
                 c["value_template"] = "{{ value_json.%s }}" % key
@@ -438,8 +619,11 @@ class Device:
 
     def command(self, what, val):
         try:
-            todo = self.command_fn(what, val)
-        except (ValueError, TypeError):
+            if self.cfg["profile"] == "thermostat":  # needs the unit the thermostat is set to
+                todo = self.command_fn(what, val, self.dps)
+            else:
+                todo = self.command_fn(what, val)
+        except (ValueError, TypeError, KeyError):
             todo = None
         if not todo:
             log(self.cfg["key"], "ignored command", what, val)
@@ -475,6 +659,12 @@ class Link(threading.Thread):
         self.gateway = bool(c.get("device_cid"))
         self.conn = None
         self.subs = {}
+        # 1.4: per-device pacing. Polling a Tuya device every few seconds and retrying it
+        # fast when it stops answering can tip weak firmware into refusing local
+        # connections; the thermostat gets a slower poll and longer retry gaps.
+        cfg = devices[0].cfg
+        self.poll = float(cfg.get("poll_seconds") or POLL_SECONDS)
+        self.max_backoff = float(cfg.get("max_backoff") or 30)
 
     def open(self):
         import tinytuya
@@ -553,8 +743,8 @@ class Link(threading.Thread):
                     if any(d.connected for d in self.devices):
                         log(names, "not answering; keeping last known state and retrying")
                     self.mark(False)
-                    time.sleep(backoff)
-                    backoff = min(backoff * 2, 30)
+                    time.sleep(backoff + random.uniform(0, backoff / 4))
+                    backoff = min(backoff * 2, self.max_backoff)
                     continue
             try:
                 ok = self.cycle()
@@ -570,7 +760,7 @@ class Link(threading.Thread):
                 continue
             for d in self.devices:
                 d.publish()
-            end = time.time() + POLL_SECONDS
+            end = time.time() + self.poll
             while time.time() < end and not self.bridge.stop:
                 if any(d.pending for d in self.devices):
                     break
@@ -738,7 +928,12 @@ class Bridge:
         self.wake = threading.Event()
         self.devices = {}
         for dc in devices_cfg:
-            cr = storage.get(dc["entry_id"])
+            cr = storage.get(dc.get("entry_id") or "")
+            if not cr and dc.get("device_id") and dc.get("local_key") and dc.get("host"):
+                # 1.4: a device with no Tuya Local entry (the thermostat) can carry its
+                # connection details in this app's own private options instead
+                cr = {"device_id": dc["device_id"], "local_key": dc["local_key"], "host": dc["host"],
+                      "protocol_version": dc.get("protocol_version") or "3.4"}
             if not cr:
                 log("no saved keys for", dc["entry_id"], "for", dc["name"], "- skipped")
                 continue
@@ -759,11 +954,28 @@ class Bridge:
     def on_connect(self, client, userdata, flags, reason_code, properties=None):
         log("MQTT connected:", reason_code)
         client.subscribe("tuya_bridge/+/set/#")
+        # 1.4: watch the discovery topics of devices that took over another bridge's
+        # unique IDs, so if that bridge announces them again we take them back
+        self.guard = {}
+        for d in self.devices.values():
+            if d.cfg.get("uid"):
+                for comp, key in [(e[0], e[1]) for e in d.entities] + [("binary_sensor", "link")]:
+                    t = f"homeassistant/{comp}/{d.uid}_{key}/config"
+                    self.guard[t] = (d, key)
+                    client.subscribe(t)
         for d in self.devices.values():
             d.announced = set()
             d.publish()
 
     def on_message(self, client, userdata, msg):
+        if msg.topic in getattr(self, "guard", {}):
+            d, key = self.guard[msg.topic]
+            body = msg.payload.decode(errors="replace")
+            if d.dps and d.base not in body:
+                log(d.cfg["key"], key, "was announced by another bridge - taking it back")
+                d.announced.discard(key)
+                d.publish()
+            return
         parts = msg.topic.split("/")  # tuya_bridge/<key>/set/<what>
         if len(parts) == 4 and parts[1] in self.devices:
             self.devices[parts[1]].command(parts[3], msg.payload.decode(errors="replace").strip())
