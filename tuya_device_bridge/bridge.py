@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 STORAGE = os.environ.get("HA_STORAGE", "/homeassistant/.storage/core.config_entries")
 OPTIONS = os.environ.get("OPTIONS_FILE", "/data/options.json")
 KEYCACHE = os.environ.get("KEY_CACHE", "/data/keys.json")
+CLOUDFILE = os.environ.get("CLOUD_FILE", "/data/tuya_cloud.json")
 POLL_SECONDS = 10
 
 
@@ -496,6 +497,7 @@ class Device:
         self.connected = False
         self.reconnects = 0
         self.pending = {}
+        self.via = None  # 1.5: "local" or "cloud", the path the last data came by
         self.lock = threading.Lock()
         self.announced = set()
         self.last_event = {}
@@ -594,10 +596,13 @@ class Device:
         mq.publish(f"{self.base}/link", "on" if self.connected else "off", retain=True)
         with self.lock:
             q = len(self.pending)
-        mq.publish(f"{self.base}/attributes", json.dumps({
+        attrs = {
             "last_contact": datetime.fromtimestamp(self.last_contact, timezone.utc).isoformat() if self.last_contact else None,
             "reconnects": self.reconnects, "queued_commands": q,
-            "protocol": self.creds.get("protocol_version")}), retain=True)
+            "protocol": self.creds.get("protocol_version")}
+        if self.cfg.get("cloud_fallback"):
+            attrs["path"] = self.via  # "local", "cloud" or None before first contact
+        mq.publish(f"{self.base}/attributes", json.dumps(attrs), retain=True)
 
     def absorb(self, dps):
         if not dps:
@@ -647,6 +652,125 @@ class Device:
                     del self.pending[k]
 
 
+class Cloud:
+    """1.5: Tuya cloud as a fallback path, through the same Smart Life login Home Assistant's
+    own Tuya integration uses (user code + one-time QR scan). Used only for devices with
+    cloud_fallback on, and only while they refuse local connections (Tuya firmware can
+    stop answering on the LAN while still talking to the cloud)."""
+    CLIENT_ID, SCHEMA = "HA_3y9q4ak7g4ephrvke", "haauthorize"
+
+    def __init__(self, user_code, bridge):
+        self.user_code, self.bridge = user_code, bridge
+        self.manager = None
+        self.strategy = {}       # device id -> {dp id: status code}
+        self.lock = threading.Lock()
+        self.status = "starting"
+
+    def _say(self, status, qr=None):
+        self.status = status
+        log("cloud:", status)
+        try:
+            self.bridge.mq.publish("tuya_bridge/cloud/status", status, retain=True)
+            self.bridge.mq.publish("tuya_bridge/cloud/login_qr", qr or "", retain=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _save(self, data):
+        fd = os.open(CLOUDFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+
+    def _start_manager(self, saved):
+        from tuya_sharing import Manager, SharingTokenListener
+        cloud = self
+
+        class Saver(SharingTokenListener):
+            def update_token(self, token_info):
+                saved["token_info"] = token_info
+                cloud._save(saved)
+
+        self.manager = Manager(self.CLIENT_ID, saved["user_code"], saved["terminal_id"],
+                               saved["endpoint"], saved["token_info"], Saver())
+
+    def run(self):
+        """Log in (QR the first time), then stay ready. Runs in its own thread."""
+        try:
+            saved = json.load(open(CLOUDFILE))
+        except (OSError, ValueError):
+            saved = None
+        if saved and saved.get("user_code") == self.user_code:
+            try:
+                self._start_manager(saved)
+                self._say("logged in")
+                return
+            except Exception as e:  # noqa: BLE001
+                log("cloud: saved login not usable:", e)
+        from tuya_sharing import LoginControl
+        while not self.bridge.stop:
+            try:
+                lc = LoginControl()
+                r = lc.qr_code(self.CLIENT_ID, self.SCHEMA, self.user_code)
+                if not r.get("success"):
+                    self._say(f"login request refused: {r.get('msg') or r}")
+                    time.sleep(300)
+                    continue
+                token = r["result"]["qrcode"]
+                qr = f"tuyaSmart--qrLogin?token={token}"
+                self._say("waiting for the Smart Life QR scan", qr)
+                log("cloud: CLOUD LOGIN QR:", qr)
+                for _ in range(60):  # about 5 minutes per QR code
+                    if self.bridge.stop:
+                        return
+                    time.sleep(5)
+                    ok, info = lc.login_result(token, self.CLIENT_ID, self.user_code)
+                    if ok:
+                        saved = {"user_code": self.user_code, "terminal_id": info["terminal_id"],
+                                 "endpoint": info["endpoint"],
+                                 "token_info": {k: info.get(k) for k in
+                                                ("t", "uid", "expire_time", "access_token", "refresh_token")}}
+                        self._save(saved)
+                        self._start_manager(saved)
+                        self._say("logged in")
+                        return
+            except Exception as e:  # noqa: BLE001
+                self._say(f"login error: {e}")
+                time.sleep(60)
+
+    def ready(self):
+        return self.manager is not None
+
+    def _strategy(self, dev_id):
+        if dev_id not in self.strategy:
+            devs = self.manager.device_repository.query_devices_by_ids([dev_id])
+            if not devs:
+                raise RuntimeError("device not found in the Smart Life account")
+            ls = getattr(devs[0], "local_strategy", None) or {}
+            self.strategy[dev_id] = {str(dp): s["status_code"] for dp, s in ls.items()}
+            if not self.strategy[dev_id]:
+                raise RuntimeError("no data point map for this device")
+        return self.strategy[dev_id]
+
+    def read(self, dev_id):
+        """Current data points as {dp id: value}, plus whether the cloud sees it online."""
+        with self.lock:
+            dp_code = self._strategy(dev_id)
+            r = self.manager.customer_api.get("/v1.0/m/life/ha/devices/detail", {"devIds": dev_id})
+            if not r.get("success") or not r.get("result"):
+                raise RuntimeError(f"cloud read failed: {r.get('msg') or r}")
+            item = r["result"][0]
+            status = {s["code"]: s["value"] for s in item.get("status", []) if "code" in s}
+            code_dp = {c: dp for dp, c in dp_code.items()}
+            return {code_dp[c]: v for c, v in status.items() if c in code_dp}, bool(item.get("online"))
+
+    def send(self, dev_id, todo):
+        with self.lock:
+            dp_code = self._strategy(dev_id)
+            cmds = [{"code": dp_code[str(dp)], "value": v} for dp, v in todo.items() if str(dp) in dp_code]
+            if cmds:
+                self.manager.send_commands(dev_id, cmds)
+            return bool(cmds)
+
+
 class Link(threading.Thread):
     """One network connection: a plain device, or a gateway serving several sub-devices."""
 
@@ -665,6 +789,45 @@ class Link(threading.Thread):
         cfg = devices[0].cfg
         self.poll = float(cfg.get("poll_seconds") or POLL_SECONDS)
         self.max_backoff = float(cfg.get("max_backoff") or 30)
+        # 1.5: cloud fallback while the device refuses local connections
+        self.cloud_on = bool(cfg.get("cloud_fallback")) and not self.gateway
+        self.fallback_after = float(cfg.get("cloud_after") or 180)
+        self.down_since = None
+        self.last_cloud = 0.0
+
+    def cloud_cycle(self):
+        """While local is down: send queued commands and read state through the cloud."""
+        cloud = self.bridge.cloud
+        if not (self.cloud_on and cloud and cloud.ready()):
+            return
+        if self.down_since is None or time.time() - self.down_since < self.fallback_after:
+            return
+        dv = self.devices[0]
+        sent = False
+        todo = dv.take_pending()
+        if todo:
+            try:
+                if cloud.send(self.dev_id, todo):
+                    dv.done_pending(todo)
+                    log(dv.cfg["key"], "sent through the cloud", todo)
+                    sent = True
+            except Exception as e:  # noqa: BLE001
+                log(dv.cfg["key"], "cloud command failed:", e)
+        if sent or time.time() - self.last_cloud >= 60:
+            if sent:
+                time.sleep(2)  # give the cloud a moment to reflect the change
+            try:
+                dps, online = cloud.read(self.dev_id)
+                self.last_cloud = time.time()
+                if online and dps:
+                    if dv.via != "cloud":
+                        log(dv.cfg["key"], "local connection refused; running through the cloud")
+                    dv.via = "cloud"
+                    dv.absorb(dps)
+                    dv.publish()
+            except Exception as e:  # noqa: BLE001
+                self.last_cloud = time.time()
+                log(dv.cfg["key"], "cloud read failed:", e)
 
     def open(self):
         import tinytuya
@@ -737,13 +900,23 @@ class Link(threading.Thread):
                     up = False
                 if up:
                     log(names, "connected on protocol", self.version)
+                    for d in self.devices:
+                        d.via = "local"
+                    self.down_since = None
                     self.mark(True)
                     backoff = 3
                 else:
                     if any(d.connected for d in self.devices):
                         log(names, "not answering; keeping last known state and retrying")
+                    if self.down_since is None:
+                        self.down_since = time.time()
                     self.mark(False)
-                    time.sleep(backoff + random.uniform(0, backoff / 4))
+                    # wait before the next local try; meanwhile keep the cloud path served
+                    end = time.time() + backoff + random.uniform(0, backoff / 4)
+                    while time.time() < end and not self.bridge.stop:
+                        self.cloud_cycle()
+                        self.bridge.wake.wait(min(5, max(0.1, end - time.time())))
+                        self.bridge.wake.clear()
                     backoff = min(backoff * 2, self.max_backoff)
                     continue
             try:
@@ -927,6 +1100,7 @@ class Bridge:
         self.stop = False
         self.wake = threading.Event()
         self.devices = {}
+        self.cloud = None
         for dc in devices_cfg:
             cr = storage.get(dc.get("entry_id") or "")
             if not cr and dc.get("device_id") and dc.get("local_key") and dc.get("host"):
@@ -1046,6 +1220,10 @@ def main():
                                    "username": opts.get("mqtt_user"), "password": opts.get("mqtt_password")}
     b = Bridge(opts["devices"], mq, storage)
     log("devices:", ", ".join(f"{d.cfg['name']} ({d.cfg['profile']})" for d in b.devices.values()))
+    # 1.5: optional Tuya cloud fallback (Smart Life login), only if a device asks for it
+    if opts.get("cloud_user_code") and any(d.cfg.get("cloud_fallback") for d in b.devices.values()):
+        b.cloud = Cloud(opts["cloud_user_code"].strip(), b)
+        threading.Thread(target=b.cloud.run, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: setattr(b, "stop", True))
     signal.signal(signal.SIGINT, lambda *_: setattr(b, "stop", True))
     b.run()
