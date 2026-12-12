@@ -1023,10 +1023,21 @@ class GatewayLink(Link):
                 # decide when the gateway is really gone. Dropping the connection on them
                 # made the link reconnect every ~4 s.
                 if str(r.get("Err")) in ("900", "902") or "timeout" in str(r.get("Error", "")).lower():
-                    if str(r.get("Err")) == "900" and time.time() - getattr(self, "_last900", 0) > 600:
-                        self._last900 = time.time()
-                        log(", ".join(d.cfg["name"] for d in self.devices),
-                            "gateway sent a message that could not be read; skipped it (shown once per 10 min)")
+                    if str(r.get("Err")) == "900":
+                        # 1.5.4: the unreadable frame is usually the gateway's sub-device
+                        # report; a lock whose id appears in it is online, so count it as
+                        # contact (otherwise the locks go "unavailable" after offline_after
+                        # while the gateway link is perfectly healthy).
+                        raw = str(r.get("Payload") or r.get("payload") or "")
+                        hit = [dv for cid, dv in self.by_cid.items() if cid and cid in raw]
+                        for dv in hit:
+                            dv.touch()
+                        if time.time() - getattr(self, "_last900", 0) > 600:
+                            self._last900 = time.time()
+                            log(", ".join(d.cfg["name"] for d in self.devices),
+                                "gateway sent a message tinytuya could not read; skipped it"
+                                + (f" (it names {', '.join(d.cfg['name'] for d in hit)}: counted as online)" if hit else "")
+                                + f" - sample: {raw[:160]!r} (shown once per 10 min)")
                     continue
                 log(", ".join(d.cfg["name"] for d in self.devices), "gateway read error:",
                     r.get("Err"), r.get("Error"))
