@@ -77,6 +77,18 @@ def apply_options(o):
     hw.SCREENSHOT = OUT / "hotline_map.png"
 
 
+SEVERITY = ["closed", "impassable", "travel not recommended", "zero", "poor"]
+
+
+def rank(row):
+    """Worst first, then the segment nearest home (the order of the towns list)."""
+    text = f"{row.get('condition', '')} {row.get('secondary', '')} {row.get('visibility', '')}".lower()
+    sev = next((i for i, w in enumerate(SEVERITY) if w in text), len(SEVERITY))
+    loc = (row.get("location") or "").lower()
+    town = next((i for i, t in enumerate(hw.TOWNS) if t.lower() in loc), len(hw.TOWNS))
+    return (sev, town)
+
+
 def run_once(client):
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
@@ -93,11 +105,11 @@ def run_once(client):
         hw.log("No road conditions found - the page may have changed.")
         client.publish(f"{BASE}/state", json.dumps({"bad_count": 0, "status": "page_changed"}), retain=True)
         return
-    near = [r for r in rows if hw.near_home(r)]
+    near = sorted((r for r in rows if hw.near_home(r)), key=rank)
     bad = [r for r in near if hw.is_bad(r)]
     hw.log(f"{len(rows)} segments, {len(near)} near home, {len(bad)} bad")
     # attributes must stay small: descriptions only, capped
-    attrs = {"bad": [hw.describe(r) for r in bad][:20],
+    attrs = {"bad": [hw.describe(r) for r in bad][:40],
              "near": [hw.describe(r) for r in near][:40],
              "checked": now, "report_rows": len(rows),
              "has_coordinates": any(r.get("lat") or r.get("geometry") for r in rows),
