@@ -119,7 +119,11 @@ def fetch_conditions(screenshot=True):
         browser = p.chromium.launch()
         page = browser.new_page(user_agent=USER_AGENT, viewport={"width": 1400, "height": 1000})
 
+        seen = []
+
         def on_response(resp):  # the page's own data request, if it makes one
+            if resp.request.resource_type in ("xhr", "fetch"):
+                seen.append(f"{resp.status} {resp.headers.get('content-type', '')[:30]} {resp.url[:140]}")
             if "json" in (resp.headers.get("content-type") or ""):
                 try:
                     captured.extend(_rows_from_json(resp.json()))
@@ -128,7 +132,12 @@ def fetch_conditions(screenshot=True):
 
         page.on("response", on_response)
         page.goto(REPORT_URL, wait_until="networkidle", timeout=60000)
+        try:  # the rows are filled in by script after the page loads
+            page.wait_for_function("document.querySelectorAll('table tr').length > 3", timeout=30000)
+        except Exception:  # noqa: BLE001
+            log("table rows did not appear within 30 s")
         page.wait_for_timeout(2000)
+        log("data requests:", seen[:15])
 
         rows = captured
         source = "page data feed" if rows else "table"
