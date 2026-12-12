@@ -148,13 +148,25 @@ def fetch_conditions(screenshot=True):
         if data_urls:
             try:
                 full = page.evaluate("""async (u) => {
-                    const url = new URL(u);
-                    const q = JSON.parse(url.searchParams.get('query'));
-                    q.start = 0; q.length = 5000;
-                    url.searchParams.set('query', JSON.stringify(q));
-                    const r = await fetch(url.toString(), {headers: {'Accept': 'application/json'}});
-                    return await r.json();
+                    // 1.0.4: the server caps each request at 100 rows; page through all
+                    const out = [];
+                    for (let start = 0; start < 5000; start += 100) {
+                        const url = new URL(u);
+                        const q = JSON.parse(url.searchParams.get('query'));
+                        q.start = start; q.length = 100;
+                        url.searchParams.set('query', JSON.stringify(q));
+                        const r = await fetch(url.toString(), {headers: {'Accept': 'application/json'}});
+                        const j = await r.json();
+                        const rows = j.data || j.Data || [];
+                        out.push(...rows);
+                        const total = j.recordsFiltered || j.recordsTotal || 0;
+                        if (rows.length < 100 || (total && out.length >= total)) break;
+                        await new Promise(res => setTimeout(res, 1000));  // be polite
+                    }
+                    return {data: out, sample: out.find(r => JSON.stringify(r).includes('HWY')) || out[0] || null};
                 }""", data_urls[0])
+                if full.get("sample"):
+                    log("raw sample row:", json.dumps(full["sample"])[:400])
                 all_rows = _rows_from_json(full)
                 if len(all_rows) > len(rows):
                     rows = all_rows
