@@ -119,11 +119,13 @@ def fetch_conditions(screenshot=True):
         browser = p.chromium.launch()
         page = browser.new_page(user_agent=USER_AGENT, viewport={"width": 1400, "height": 1000})
 
-        seen = []
+        seen, data_urls = [], []
 
         def on_response(resp):  # the page's own data request, if it makes one
             if resp.request.resource_type in ("xhr", "fetch"):
                 seen.append(f"{resp.status} {resp.headers.get('content-type', '')[:30]} {resp.url[:140]}")
+                if "/List/GetData/" in resp.url and "query=" in resp.url:
+                    data_urls.append(resp.url)
             if "json" in (resp.headers.get("content-type") or ""):
                 try:
                     captured.extend(_rows_from_json(resp.json()))
@@ -137,9 +139,27 @@ def fetch_conditions(screenshot=True):
         except Exception:  # noqa: BLE001
             log("table rows did not appear within 30 s")
         page.wait_for_timeout(2000)
-        log("data requests:", seen[:15])
+        if not data_urls:
+            log("data requests:", seen[:15])
 
         rows = captured
+        # 1.0.3: the report pages its data feed 25 rows at a time. Ask the same feed,
+        # from inside the page (same session), for every row in one request.
+        if data_urls:
+            try:
+                full = page.evaluate("""async (u) => {
+                    const url = new URL(u);
+                    const q = JSON.parse(url.searchParams.get('query'));
+                    q.start = 0; q.length = 5000;
+                    url.searchParams.set('query', JSON.stringify(q));
+                    const r = await fetch(url.toString(), {headers: {'Accept': 'application/json'}});
+                    return await r.json();
+                }""", data_urls[0])
+                all_rows = _rows_from_json(full)
+                if len(all_rows) > len(rows):
+                    rows = all_rows
+            except Exception as e:  # noqa: BLE001
+                log("full data request failed, using the first page:", e)
         source = "page data feed" if rows else "table"
         if not rows:
             # Fall back to reading the table on the page. Ask a DataTables table to
@@ -151,7 +171,7 @@ def fetch_conditions(screenshot=True):
                 } } catch (e) {} }""")
             page.wait_for_timeout(1500)
             rows = read_table(page)
-        log(f"read {len(rows)} rows from the {source}; sample: {rows[:2]}")
+        log(f"read {len(rows)} rows from the {source}; sample: {rows[:1]}")
         if source == "table":
             info = page.evaluate("""() => ({tables: document.querySelectorAll('table').length,
                 rows: document.querySelectorAll('table tr').length,
