@@ -1013,10 +1013,16 @@ class GatewayLink(Link):
             if self.conn.raw_recv:
                 self.seen = time.time()
             if isinstance(r, dict) and r.get("Err"):
-                # 1.5.1: a read timeout only means the gateway had nothing to say in the
-                # 2 s window; the keep-alive and SILENT_LIMIT decide when it is really gone.
-                # Treating it as a failure made the link reconnect every ~4 s when quiet.
-                if str(r.get("Err")) == "902" or "timeout" in str(r.get("Error", "")).lower():
+                # 1.5.1/1.5.2: a read timeout (902) only means nothing arrived in the 2 s
+                # window, and an undecodable message (900, "Invalid JSON Response") is one
+                # bad frame, not a dead link. Skip both; the keep-alive and SILENT_LIMIT
+                # decide when the gateway is really gone. Dropping the connection on them
+                # made the link reconnect every ~4 s.
+                if str(r.get("Err")) in ("900", "902") or "timeout" in str(r.get("Error", "")).lower():
+                    if str(r.get("Err")) == "900" and time.time() - getattr(self, "_last900", 0) > 600:
+                        self._last900 = time.time()
+                        log(", ".join(d.cfg["name"] for d in self.devices),
+                            "gateway sent a message that could not be read; skipped it (shown once per 10 min)")
                     continue
                 log(", ".join(d.cfg["name"] for d in self.devices), "gateway read error:",
                     r.get("Err"), r.get("Error"))
