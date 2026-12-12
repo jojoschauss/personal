@@ -702,6 +702,7 @@ class Cloud:
             try:
                 self._start_manager(saved)
                 self._say("logged in")
+                threading.Thread(target=self.check_gateway_cids, daemon=True).start()
                 return
             except Exception as e:  # noqa: BLE001
                 log("cloud: saved login not usable:", e)
@@ -731,6 +732,7 @@ class Cloud:
                         self._save(saved)
                         self._start_manager(saved)
                         self._say("logged in")
+                        threading.Thread(target=self.check_gateway_cids, daemon=True).start()
                         return
             except Exception as e:  # noqa: BLE001
                 self._say(f"login error: {e}")
@@ -738,6 +740,39 @@ class Cloud:
 
     def ready(self):
         return self.manager is not None
+
+    def check_gateway_cids(self):
+        """1.5.6: a lock re-paired to its gateway gets a new sub-device id (node id). The
+        gateway then answers requests for the old id with "json obj data unvalid" and the
+        lock goes stale. Compare each gateway lock's saved id with the Smart Life account
+        (matched by name) and switch to the account's id when they differ."""
+        try:
+            with self.lock:
+                self.manager.update_device_cache()
+                devs = list(self.manager.device_map.values())
+            subs = [(getattr(d, "name", "") or "", getattr(d, "node_id", "") or "", bool(getattr(d, "online", False)))
+                    for d in devs if getattr(d, "node_id", None)]
+            log("cloud: gateway sub-devices in the account:",
+                ", ".join(f"{n} (id {c}, {'online' if o else 'offline'})" for n, c, o in subs) or "none")
+            for link in self.bridge.links:
+                if not isinstance(link, GatewayLink):
+                    continue
+                changed = False
+                for dv in link.devices:
+                    match = [c for n, c, _ in subs if n.strip().lower() == dv.cfg["name"].strip().lower()]
+                    if len(match) == 1 and match[0] != dv.creds.get("device_cid"):
+                        log(dv.cfg["key"], "sub-device id changed in the gateway:", dv.creds.get("device_cid"),
+                            "->", match[0], "- using the new id")
+                        dv.creds["device_cid"] = match[0]
+                        if dv.cfg.get("entry_id"):
+                            save_key(dv.cfg["entry_id"], dict(dv.creds))
+                        changed = True
+                    elif not match:
+                        log(dv.cfg["key"], "not found by name among the gateway's sub-devices in the account")
+                if changed:
+                    link.force_reconnect = True
+        except Exception as e:  # noqa: BLE001
+            log("cloud: sub-device id check failed:", e)
 
     def _strategy(self, dev_id):
         if dev_id not in self.strategy:
@@ -1028,19 +1063,8 @@ class GatewayLink(Link):
                 # made the link reconnect every ~4 s.
                 if str(r.get("Err")) in ("900", "902") or "timeout" in str(r.get("Error", "")).lower():
                     if str(r.get("Err")) == "900":
-                        # 1.5.5: the gateway answers some request with "json obj data unvalid".
-                        # After it rejects the same kind of request twice, stop sending that
-                        # kind (never both): without the online query the locks are kept
-                        # fresh by status replies, which are then asked for every 60 s.
-                        req = getattr(self, "last_req", None)
-                        if req in ("online query", "status request") and req not in self.disabled:
-                            self.rejects[req] = self.rejects.get(req, 0) + 1
-                            other = "status request" if req == "online query" else "online query"
-                            if self.rejects[req] >= 2 and other not in self.disabled:
-                                self.disabled.add(req)
-                                log(", ".join(d.cfg["name"] for d in self.devices), "gateway rejects the", req,
-                                    "- no longer sending it; status requests every 60 s instead"
-                                    if req == "online query" else "- no longer sending it")
+                        # 1.5.6: 1.5.5's auto-disable was removed: status requests for both
+                        # locks go out together, so the rejected one cannot be told apart.
                         # 1.5.4: the unreadable frame is usually the gateway's sub-device
                         # report; a lock whose id appears in it is online, so count it as
                         # contact (otherwise the locks go "unavailable" after offline_after
@@ -1126,6 +1150,10 @@ class GatewayLink(Link):
                     if "status request" not in self.disabled:
                         waits.append(self.next_status)
                     ok = self.drain(min(waits))
+                if ok and getattr(self, "force_reconnect", False):
+                    self.force_reconnect = False
+                    log(names, "reconnecting with the updated sub-device ids")
+                    ok = False
                 if ok and time.time() - self.seen > self.SILENT_LIMIT:
                     log(names, "gateway silent for", self.SILENT_LIMIT, "s; reconnecting")
                     ok = False
