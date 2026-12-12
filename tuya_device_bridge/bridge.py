@@ -962,6 +962,8 @@ class GatewayLink(Link):
     STATUS_SECONDS = 120
     ONLINE_QUERY_SECONDS = 60
     SILENT_LIMIT = 60          # no reply from the gateway for this long = reconnect
+    disabled = None            # 1.5.5: request kinds the gateway rejects (set per link)
+    rejects = None
 
     def open(self):
         import tinytuya
@@ -975,6 +977,8 @@ class GatewayLink(Link):
             self.subs[dv.cfg["key"]] = sub
             self.by_obj[id(sub)] = dv
             self.by_cid[cid] = dv
+        if self.disabled is None:
+            self.disabled, self.rejects = set(), {}
         r = d.heartbeat(nowait=False)
         if isinstance(r, dict) and r.get("Err"):
             d.close()
@@ -1024,6 +1028,19 @@ class GatewayLink(Link):
                 # made the link reconnect every ~4 s.
                 if str(r.get("Err")) in ("900", "902") or "timeout" in str(r.get("Error", "")).lower():
                     if str(r.get("Err")) == "900":
+                        # 1.5.5: the gateway answers some request with "json obj data unvalid".
+                        # After it rejects the same kind of request twice, stop sending that
+                        # kind (never both): without the online query the locks are kept
+                        # fresh by status replies, which are then asked for every 60 s.
+                        req = getattr(self, "last_req", None)
+                        if req in ("online query", "status request") and req not in self.disabled:
+                            self.rejects[req] = self.rejects.get(req, 0) + 1
+                            other = "status request" if req == "online query" else "online query"
+                            if self.rejects[req] >= 2 and other not in self.disabled:
+                                self.disabled.add(req)
+                                log(", ".join(d.cfg["name"] for d in self.devices), "gateway rejects the", req,
+                                    "- no longer sending it; status requests every 60 s instead"
+                                    if req == "online query" else "- no longer sending it")
                         # 1.5.4: the unreadable frame is usually the gateway's sub-device
                         # report; a lock whose id appears in it is online, so count it as
                         # contact (otherwise the locks go "unavailable" after offline_after
@@ -1046,6 +1063,7 @@ class GatewayLink(Link):
         return True
 
     def send(self, what, fn):
+        self.last_req = what  # 1.5.5: to tell which request the gateway rejects
         r = fn()
         if isinstance(r, dict) and r.get("Err"):
             log(", ".join(d.cfg["name"] for d in self.devices), what, "not sent:", r.get("Error"))
@@ -1091,18 +1109,23 @@ class GatewayLink(Link):
                 if ok and now >= self.next_hb:
                     ok = self.send("keep-alive", lambda: self.conn.heartbeat(nowait=True))
                     self.next_hb = now + self.HEARTBEAT_SECONDS
-                if ok and now >= self.next_online:
+                if ok and now >= self.next_online and "online query" not in self.disabled:
                     ok = self.send("online query", lambda: self.conn.subdev_query(nowait=True))
                     self.next_online = now + self.ONLINE_QUERY_SECONDS
-                if ok and now >= self.next_status:
+                if ok and now >= self.next_status and "status request" not in self.disabled:
                     for dv in self.devices:
                         sub = self.target(dv)
                         if not self.send("status request", lambda: sub.status(nowait=True)):
                             ok = False
                             break
-                    self.next_status = now + self.STATUS_SECONDS
+                    self.next_status = now + (60 if "online query" in self.disabled else self.STATUS_SECONDS)
                 if ok:
-                    ok = self.drain(min(self.next_hb, self.next_online, self.next_status))
+                    waits = [self.next_hb]
+                    if "online query" not in self.disabled:
+                        waits.append(self.next_online)
+                    if "status request" not in self.disabled:
+                        waits.append(self.next_status)
+                    ok = self.drain(min(waits))
                 if ok and time.time() - self.seen > self.SILENT_LIMIT:
                     log(names, "gateway silent for", self.SILENT_LIMIT, "s; reconnecting")
                     ok = False
