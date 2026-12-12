@@ -492,7 +492,7 @@ class Device:
         # "uid" lets a device keep the unique IDs another bridge gave it (the thermostat)
         self.uid = cfg.get("uid") or ("tuya_bridge_" + cfg["key"])
         self.base = f"tuya_bridge/{cfg['key']}"
-        self.dps = {}
+        self.dps = load_last_dps(cfg["key"])  # 1.5.7: last known state survives restarts
         self.last_contact = 0.0
         self.connected = False
         self.reconnects = 0
@@ -615,6 +615,7 @@ class Device:
                 if dp in new and new[dp] in ALERTS and self.dps and self.dps.get(dp) != new[dp]:
                     self.bridge.mq.publish(f"{self.base}/event", json.dumps({"event_type": new[dp]}))
         self.dps.update(new)
+        save_last_dps(self.cfg["key"], self.dps)
         self.last_contact = time.time()
         return True
 
@@ -1279,6 +1280,39 @@ def read_storage(path, cache_path=KEYCACHE):
     except OSError as e:
         log("could not save keys:", e)
     return out
+
+
+LASTDPS = os.environ.get("LAST_DPS", "/data/last_dps.json")
+_last_dps_lock = threading.Lock()
+
+
+def load_last_dps(key):
+    """1.5.7: a sleeping lock only reports when used, so after a restart the bridge
+    would show 'unknown' until then. Start from the last state it reported."""
+    try:
+        with open(LASTDPS) as f:
+            return dict(json.load(f).get(key) or {})
+    except (OSError, ValueError):
+        return {}
+
+
+def save_last_dps(key, dps):
+    with _last_dps_lock:
+        try:
+            try:
+                with open(LASTDPS) as f:
+                    allv = json.load(f)
+            except (OSError, ValueError):
+                allv = {}
+            if allv.get(key) == dps:
+                return
+            allv[key] = dps
+            tmp = LASTDPS + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(allv, f)
+            os.replace(tmp, LASTDPS)
+        except (OSError, TypeError) as e:
+            log("could not save last state:", e)
 
 
 def save_key(name, creds, cache_path=KEYCACHE):
