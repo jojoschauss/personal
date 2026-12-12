@@ -794,6 +794,7 @@ class Link(threading.Thread):
         self.fallback_after = float(cfg.get("cloud_after") or 180)
         self.down_since = None
         self.last_cloud = 0.0
+        self.cloud_gap = 120.0
 
     def cloud_cycle(self):
         """While local is down: send queued commands and read state through the cloud."""
@@ -813,12 +814,13 @@ class Link(threading.Thread):
                     sent = True
             except Exception as e:  # noqa: BLE001
                 log(dv.cfg["key"], "cloud command failed:", e)
-        if sent or time.time() - self.last_cloud >= 60:
+        if sent or time.time() - self.last_cloud >= self.cloud_gap:
             if sent:
                 time.sleep(2)  # give the cloud a moment to reflect the change
             try:
                 dps, online = cloud.read(self.dev_id)
                 self.last_cloud = time.time()
+                self.cloud_gap = 120  # 1.5.3: healthy pace (was 60 s)
                 if online and dps:
                     if dv.via != "cloud":
                         log(dv.cfg["key"], "local connection refused; running through the cloud")
@@ -827,7 +829,9 @@ class Link(threading.Thread):
                     dv.publish()
             except Exception as e:  # noqa: BLE001
                 self.last_cloud = time.time()
-                log(dv.cfg["key"], "cloud read failed:", e)
+                # 1.5.3: back off on failures (Tuya answers API_QPS_LIMIT when asked too often)
+                self.cloud_gap = min(self.cloud_gap * 2, 900)
+                log(dv.cfg["key"], "cloud read failed:", e, f"- next try in {int(self.cloud_gap)} s")
 
     def open(self):
         import tinytuya
@@ -1116,6 +1120,15 @@ class Bridge:
         self.cloud = None
         for dc in devices_cfg:
             cr = storage.get(dc.get("entry_id") or "")
+            okey = "opt:" + dc["key"]
+            if dc.get("device_id") and dc.get("local_key") and dc.get("host"):
+                # 1.5.3: remember option-supplied keys in the private cache, so the
+                # local_key can be removed from the app's options afterwards
+                save_key(okey, {"device_id": dc["device_id"], "local_key": dc["local_key"], "host": dc["host"],
+                                "protocol_version": dc.get("protocol_version") or "3.4"})
+            if not cr and not dc.get("local_key") and storage.get(okey):
+                cr = storage[okey]
+                cr = {**cr, "host": dc.get("host") or cr["host"], "device_id": dc.get("device_id") or cr["device_id"]}
             if not cr and dc.get("device_id") and dc.get("local_key") and dc.get("host"):
                 # 1.4: a device with no Tuya Local entry (the thermostat) can carry its
                 # connection details in this app's own private options instead
@@ -1159,7 +1172,10 @@ class Bridge:
             d, key = self.guard[msg.topic]
             body = msg.payload.decode(errors="replace")
             if d.dps and d.base not in body:
-                log(d.cfg["key"], key, "was announced by another bridge - taking it back")
+                # 1.5.3: no second bridge has been seen on the broker; log what actually
+                # arrived (an empty payload = a removal) so the source can be traced
+                what = "an empty (removal) message" if not body.strip() else "a different config: " + body[:80]
+                log(d.cfg["key"], key, "discovery topic received", what, "- re-announcing")
                 d.announced.discard(key)
                 d.publish()
             return
@@ -1201,6 +1217,25 @@ def read_storage(path, cache_path=KEYCACHE):
     except OSError as e:
         log("could not save keys:", e)
     return out
+
+
+def save_key(name, creds, cache_path=KEYCACHE):
+    """1.5.3: add one set of device keys to the private cache in /data."""
+    try:
+        try:
+            with open(cache_path) as f:
+                out = json.load(f)
+        except (OSError, ValueError):
+            out = {}
+        if out.get(name) == creds:
+            return
+        out[name] = creds
+        tmp = cache_path + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(out, f)
+        os.replace(tmp, cache_path)
+    except OSError as e:
+        log("could not save keys:", e)
 
 
 def _read_entries(path):
