@@ -131,6 +131,7 @@ def fetch_conditions(screenshot=True):
         page.wait_for_timeout(2000)
 
         rows = captured
+        source = "page data feed" if rows else "table"
         if not rows:
             # Fall back to reading the table on the page. Ask a DataTables table to
             # show every row (it pages 10/25 at a time), then read it.
@@ -141,6 +142,13 @@ def fetch_conditions(screenshot=True):
                 } } catch (e) {} }""")
             page.wait_for_timeout(1500)
             rows = read_table(page)
+        log(f"read {len(rows)} rows from the {source}; sample: {rows[:2]}")
+        if source == "table":
+            info = page.evaluate("""() => ({tables: document.querySelectorAll('table').length,
+                rows: document.querySelectorAll('table tr').length,
+                pager: (document.querySelector('.dataTables_info, .dt-info, [class*=pagination], [class*=pager]') || {}).innerText || '',
+                selects: [...document.querySelectorAll('select')].map(s => s.name + ':' + [...s.options].map(o => o.value).join('/')).join(' | ')})""")
+            log("page info:", info)
 
         if screenshot:
             try:
