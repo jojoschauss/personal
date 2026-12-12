@@ -18,3 +18,9 @@ under Settings > Apps > App store > Repositories.
   for sensors that read the file (first use: SaskPower's outage feed). Asks under its
   own name, keeps the last good file when a download fails, and waits at least an hour
   after a site refuses it.
+- **hotline_watch** — reads the Saskatchewan Highway Hotline road-conditions report in
+  a headless browser every 20 minutes (minimum 15), keeps the segments around the listed
+  towns and offers them over MQTT (sensor.highway_problems_near_home,
+  binary_sensor.highway_problem_near_home, sensor.highway_watch_status). Saves the
+  Hotline map picture and the rows read to /media/hotline. `hotline_watch.py` also runs
+  on its own, outside Home Assistant (see its header).

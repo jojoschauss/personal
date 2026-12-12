@@ -1,0 +1,59 @@
+name: Highway Hotline Watch
+version: "1.0.0"
+slug: hotline_watch
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Reads the Saskatchewan Highway Hotline road-conditions report in a headless browser
+  every 20 minutes (never more often than 15), keeps the road segments around the
+  towns you list, and offers them to Home Assistant over MQTT (problem count, details,
+  status). Saves the Hotline map picture to /media/hotline for notifications.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+services:
+  - mqtt:need
+map:
+  - media:rw
+options:
+  every_minutes: 20
+  towns:
+    - Saskatoon
+    - Warman
+    - Martensville
+    - Osler
+    - Hague
+    - Rosthern
+    - Laird
+    - Waldheim
+    - Hepburn
+    - Duck Lake
+    - Dalmeny
+    - Langham
+    - Blaine Lake
+    - Prince Albert
+  highways: []
+  bad_conditions:
+    - travel not recommended
+    - closed
+    - impassable
+    - ice
+    - drifting
+    - covered
+  bad_visibility:
+    - poor
+    - zero
+  ntfy_topic: ""
+schema:
+  every_minutes: int(15,1440)
+  towns:
+    - str
+  highways:
+    - str
+  bad_conditions:
+    - str
+  bad_visibility:
+    - str
+  ntfy_topic: str?
