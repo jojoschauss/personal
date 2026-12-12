@@ -1013,6 +1013,13 @@ class GatewayLink(Link):
             if self.conn.raw_recv:
                 self.seen = time.time()
             if isinstance(r, dict) and r.get("Err"):
+                # 1.5.1: a read timeout only means the gateway had nothing to say in the
+                # 2 s window; the keep-alive and SILENT_LIMIT decide when it is really gone.
+                # Treating it as a failure made the link reconnect every ~4 s when quiet.
+                if str(r.get("Err")) == "902" or "timeout" in str(r.get("Error", "")).lower():
+                    continue
+                log(", ".join(d.cfg["name"] for d in self.devices), "gateway read error:",
+                    r.get("Err"), r.get("Error"))
                 return False
             self.route(r)
         return True
