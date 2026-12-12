@@ -78,6 +78,11 @@ def log(*a):
     print(datetime.now().strftime("%H:%M:%S"), *a, flush=True)
 
 
+def _text(v):
+    """The feed gives some fields as lists (e.g. secondaryConditions)."""
+    return ", ".join(str(x) for x in v) if isinstance(v, list) else str(v)
+
+
 def _rows_from_json(obj):
     """Find road-condition records in any JSON the page loads (its own data feed)."""
     found = []
@@ -90,9 +95,9 @@ def _rows_from_json(obj):
                     found.append({
                         "area": str(low.get("areaname") or low.get("area") or ""),
                         "road": str(low.get("roadwayname") or low.get("roadway") or low.get("road") or ""),
-                        "location": str(low.get("locationdescription") or low.get("location") or ""),
+                        "location": str(low.get("locationdescription") or low.get("location") or low.get("description") or ""),
                         "condition": str(low.get("primarycondition") or low.get("primary_condition") or low.get("condition") or ""),
-                        "secondary": str(low.get("secondaryconditions") or low.get("secondary_conditions") or ""),
+                        "secondary": _text(low.get("secondaryconditions") or low.get("secondary_conditions") or ""),
                         "visibility": str(low.get("visibility") or ""),
                         "updated": str(low.get("lastupdated") or low.get("last_updated") or ""),
                         # kept for drawing our own maps later, when the feed carries them
@@ -221,7 +226,9 @@ def read_table(page):
 
 
 def near_home(row):
-    text = f"{row.get('location', '')} {row.get('area', '')}"
+    # match the segment's own location ("Warman to Osler"), not its area: areas such
+    # as "Saskatoon" or "Prince Albert" cover hundreds of kilometres of highway
+    text = row.get("location", "") or ""
     if not any(re.search(rf"\b{re.escape(t)}\b", text, re.I) for t in TOWNS):
         return False
     if HIGHWAYS:
