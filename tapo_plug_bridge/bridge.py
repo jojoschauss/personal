@@ -34,6 +34,7 @@ STORAGE = os.environ.get("HA_STORAGE", "/homeassistant/.storage/core.config_entr
 OPTIONS = os.environ.get("OPTIONS_FILE", "/data/options.json")
 KEYCACHE = os.environ.get("KEY_CACHE", "/data/keys.json")
 REJOINS = os.environ.get("REJOINS_FILE", "/data/rejoins.json")
+ACCOUNT_KEY = "__account__"   # newest TP-Link account login, shared by all plugs
 
 POLL_SECONDS = 20          # read the plug this often while reachable
 RETRY_SECONDS = 5          # try this often while a request is waiting and the plug is away
@@ -76,7 +77,7 @@ class Plug:
     # ---------------------------------------------------------------- MQTT side
     def device_info(self):
         return {"identifiers": [self.uid], "name": self.cfg["name"], "manufacturer": "TP-Link",
-                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.2"}
+                "model": self.saved.get("model") or "Tapo plug", "sw_version": "Tapo bridge 1.3"}
 
     def publish(self):
         mq = self.bridge.mq
@@ -151,6 +152,13 @@ class Plug:
             cfg.credentials_hash = self.saved["credentials_hash"]
         if self.saved.get("username") and self.saved.get("password"):
             cfg.credentials = Credentials(self.saved["username"], self.saved["password"])
+        acct = self.bridge.account
+        if acct.get("username") and acct.get("password"):
+            # Same TP-Link account for every plug: use the newest login entered in a
+            # tplink_tpap entry, so a password change only has to be typed once.
+            # A stale saved hash would win over it, so drop that.
+            cfg.credentials = Credentials(acct["username"], acct["password"])
+            cfg.credentials_hash = None
         return cfg
 
     async def drop(self):
@@ -317,6 +325,7 @@ class Bridge:
         self.stop = False
         self.loop = None
         self.plugs = {}
+        self.account = storage.get(ACCOUNT_KEY) or {}
         try:
             with open(REJOINS) as f:
                 self.rejoins = json.load(f)
@@ -393,9 +402,16 @@ def _read_entries(path):
     with open(path) as f:
         entries = json.load(f)["data"]["entries"]
     out = {}
+    newest = None
     for e in entries:
         if e.get("domain") != "tplink_tpap":
             continue
+        d0 = e.get("data") or {}
+        if d0.get("username") and d0.get("password") and not e.get("disabled_by"):
+            stamp = e.get("modified_at") or e.get("created_at") or ""
+            if newest is None or str(stamp) > str(newest[0]):
+                newest = (stamp, {"username": d0["username"], "password": d0["password"],
+                                  "from_entry": e["entry_id"]})
         d = dict(e.get("data") or {})
         # field names only, never values, to help if the entry layout ever differs
         log("found tplink_tpap entry", e["entry_id"], "fields:", sorted(d.keys()))
@@ -413,6 +429,9 @@ def _read_entries(path):
             "password": d.get("password"),
             "model": d.get("model"),
         }
+    if newest:
+        log("account login taken from the newest tplink_tpap entry", newest[1]["from_entry"])
+        out[ACCOUNT_KEY] = newest[1]
     return out
 
 
