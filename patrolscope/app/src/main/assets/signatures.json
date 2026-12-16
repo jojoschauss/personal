@@ -1,0 +1,32 @@
+{
+  "_note": "Community-reported identifiers. Weights are 0-100 confidence that a hit means law-enforcement gear. Edit freely; verify in your own area. Fleet routers/printers are also used by buses, utilities and ambulances, so they carry low weight.",
+  "ble": {
+    "manufacturerIds": [
+      { "id": "0x034D", "label": "Axon / TASER (company ID)", "weight": 70 }
+    ],
+    "serviceUuids16": [
+      { "id": "0xFC81", "label": "Axon service UUID", "weight": 60 },
+      { "id": "0xFE6B", "label": "Axon service UUID", "weight": 60 },
+      { "id": "0xFE6C", "label": "Axon service UUID", "weight": 60 }
+    ],
+    "oui": [
+      { "prefix": "00:25:DF", "label": "Axon body cam / Signal device (OUI)", "weight": 75 },
+      { "prefix": "D4:2D:C5", "label": "i-PRO (in-car/body video)", "weight": 40 }
+    ],
+    "nameContains": [
+      { "text": "Axon", "label": "Axon-named device", "weight": 55 }
+    ]
+  },
+  "wifi": {
+    "oui": [
+      { "prefix": "00:25:DF", "label": "Axon (OUI)", "weight": 75 },
+      { "prefix": "00:30:44", "label": "Cradlepoint in-vehicle router", "weight": 25 },
+      { "prefix": "00:1A:DD", "label": "Peplink router", "weight": 15 }
+    ],
+    "ssidContains": [
+      { "text": "Axon", "label": "Axon-named network", "weight": 55 },
+      { "text": "Fleet", "label": "Fleet-style SSID", "weight": 10 },
+      { "text": "Cradlepoint", "label": "Cradlepoint default SSID", "weight": 25 }
+    ]
+  }
+}
