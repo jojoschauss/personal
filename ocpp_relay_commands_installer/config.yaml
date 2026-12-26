@@ -1,0 +1,16 @@
+name: OCPP Relay Commands installer
+version: "1.0.0"
+slug: ocpp_relay_commands_installer
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Copies the OCPP Relay Commands integration (charger start / stop / pause / resume /
+  send_command) into config/custom_components, then stops. It is separate from OCPP Relay,
+  so updating OCPP Relay does not remove it. Start once, then restart Home Assistant.
+arch:
+  - amd64
+  - aarch64
+startup: once
+boot: manual
+init: false
+map:
+  - homeassistant_config:rw

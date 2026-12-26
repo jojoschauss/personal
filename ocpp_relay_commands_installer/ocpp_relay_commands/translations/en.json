@@ -1,0 +1,10 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "OCPP Relay Commands",
+        "description": "Adds the charger command actions to the OCPP Relay integration."
+      }
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "domain": "ocpp_relay_commands",
+  "name": "OCPP Relay Commands",
+  "codeowners": ["@jojoschauss"],
+  "config_flow": true,
+  "dependencies": ["ha_ocpp_relay"],
+  "documentation": "https://github.com/jojoschauss/personal/tree/ha-apps/ocpp_relay_commands_installer",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

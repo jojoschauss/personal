@@ -24,3 +24,8 @@ under Settings > Apps > App store > Repositories.
   binary_sensor.highway_problem_near_home, sensor.highway_watch_status). Saves the
   Hotline map picture and the rows read to /media/hotline. `hotline_watch.py` also runs
   on its own, outside Home Assistant (see its header).
+- **ocpp_relay_commands_installer** — copies the OCPP Relay Commands integration into
+  config/custom_components. It gives the OCPP Relay integration the charger actions
+  `ha_ocpp_relay.send_command`, `remote_start`, `remote_stop`, `pause_charging` and
+  `resume_charging`. It lives in its own folder, so OCPP Relay updates don't remove it.
+  Start once, restart Home Assistant, then add "OCPP Relay Commands".
