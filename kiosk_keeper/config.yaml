@@ -1,0 +1,32 @@
+name: Kiosk Keeper
+version: "1.0.0"
+slug: kiosk_keeper
+url: https://github.com/jojoschauss/personal/tree/ha-apps
+description: >-
+  Keeps Fully Kiosk in front on the wall tablet (Surface Pro with FydeOS). Checks over
+  Android's network debugging which app is in front, and brings the kiosk back when it has
+  been gone for a moment. A switch in Home Assistant pauses it, and it turns itself back on.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: false
+services:
+  - mqtt:need
+options:
+  name: Surface kiosk
+  host: 192.168.50.57
+  port: 5555
+  package: ""
+  check_seconds: 20
+  grace_seconds: 40
+  pause_minutes: 60
+schema:
+  name: str
+  host: str
+  port: port
+  package: match(^[A-Za-z0-9_.]*$)?
+  check_seconds: int(10,300)
+  grace_seconds: int(10,900)
+  pause_minutes: int(5,1440)

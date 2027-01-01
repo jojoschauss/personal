@@ -24,6 +24,10 @@ under Settings > Apps > App store > Repositories.
   binary_sensor.highway_problem_near_home, sensor.highway_watch_status). Saves the
   Hotline map picture and the rows read to /media/hotline. `hotline_watch.py` also runs
   on its own, outside Home Assistant (see its header).
+- **kiosk_keeper** — keeps Fully Kiosk in front on the wall tablet (Surface Pro with
+  FydeOS). Checks over Android's network debugging which app is in front and brings the
+  kiosk back after it has been gone for a moment. Offered over MQTT: a switch that pauses
+  it (it turns itself back on), a "bring back now" button, a status and a counter.
 - **ocpp_relay_commands_installer** — copies the OCPP Relay Commands integration into
   config/custom_components. It gives the OCPP Relay integration the charger actions
   `ha_ocpp_relay.send_command`, `remote_start`, `remote_stop`, `pause_charging` and
