@@ -69,6 +69,7 @@ class Keeper:
         self.comp = None
         self.enabled, self.paused_until = True, 0.0
         self.force = False
+        self.allow_asked = False
         self.away_since = None       # when the kiosk was first seen not in front
         self.tries, self.next_try = 0, 0.0
         self.status, self.in_front, self.screen = None, None, None
@@ -95,15 +96,23 @@ class Keeper:
     # ------------------------------------------------------------ tablet
     def connect(self):
         from adb_shell.exceptions import DeviceAuthError
+        self.allow_asked = False
         dev = self.make_device(self.o["host"], int(self.o.get("port", 5555)))
         try:
-            dev.connect(rsa_keys=[self.signer], auth_timeout_s=30)
+            # the callback runs when the tablet shows its "Allow USB debugging?" question
+            dev.connect(rsa_keys=[self.signer], auth_timeout_s=120, auth_callback=self.asked_to_allow)
         except DeviceAuthError:
-            self.set_status(ST_ALLOW)
+            self.asked_to_allow()
             raise
         self.dev = dev
         log("connected to the tablet")
         self.prepare()
+
+    def asked_to_allow(self, *_):
+        if self.status != ST_ALLOW:
+            log("waiting for someone to tap Allow on the tablet")
+        self.allow_asked = True
+        self.set_status(ST_ALLOW)
 
     def sh(self, cmd):
         return (self.dev.shell(cmd, read_timeout_s=20, transport_timeout_s=10) or "").strip()
@@ -193,11 +202,12 @@ class Keeper:
                 self.publish()
             return min(self.o["check_seconds"], 10)
         except Exception as e:  # network drop, tablet restart, connection refused
-            if self.status != ST_ALLOW or type(e).__name__ != "DeviceAuthError":
-                if self.status != ST_AWAY:
-                    log("lost the tablet:", type(e).__name__, str(e)[:160])
-                self.set_status(ST_AWAY)
             self.drop()
+            if self.allow_asked:                  # no answer to the question yet: ask again soon
+                return 5
+            if self.status != ST_AWAY:
+                log("lost the tablet:", type(e).__name__, str(e)[:160])
+            self.set_status(ST_AWAY)
             return RETRY_SECONDS
 
     def run(self):
@@ -222,7 +232,7 @@ class Keeper:
         self.wake.set()
 
     def announce(self):
-        dev = {"identifiers": ["kiosk_keeper"], "name": self.o["name"], "manufacturer": "Schauss House", "model": "Kiosk Keeper 1.0"}
+        dev = {"identifiers": ["kiosk_keeper"], "name": self.o["name"], "manufacturer": "Schauss House", "model": "Kiosk Keeper"}
         av = {"availability_topic": f"{BASE}/availability", "device": dev}
         ents = {
             ("switch", "keep"): {"name": "Keep open", "default_entity_id": "switch.surface_kiosk_keep_open", "icon": "mdi:tablet-dashboard",
