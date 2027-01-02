@@ -788,6 +788,15 @@ class Cloud:
             with self.lock:
                 self.manager.update_device_cache()
                 devs = list(self.manager.device_map.values())
+            # 1.6.1: say which cloud_fallback devices this Smart Life login can really see
+            for link in self.bridge.links:
+                if getattr(link, "cloud_on", False):
+                    hit = self.manager.device_map.get(link.dev_id)
+                    log("cloud:", link.devices[0].cfg["name"],
+                        f"is in this account as '{hit.name}' ({'online' if hit.online else 'offline'})" if hit
+                        else "is NOT in this Smart Life account, so there is no cloud fallback for it")
+            log("cloud: devices in the account:", ", ".join(sorted(
+                f"{getattr(d, 'name', '')} ({'online' if getattr(d, 'online', False) else 'offline'})" for d in devs)))
             subs = [(getattr(d, "name", "") or "", getattr(d, "node_id", "") or "", bool(getattr(d, "online", False)))
                     for d in devs if getattr(d, "node_id", None)]
             log("cloud: gateway sub-devices in the account:",
