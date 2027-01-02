@@ -475,11 +475,48 @@ def entities_thermostat(dev):
     return out
 
 
+# ---- Two-channel clamp power meter (ERZ04C, Tuya Local's erz04c_energy_meter profile): the
+# hot tub meter. 1.6.0: its firmware can stop answering on the LAN while it still talks to
+# the cloud, like the thermostat, so it uses cloud_fallback. Entity IDs match Tuya Local's.
+METER_SENSORS = [  # key, name, dp, divisor, unit, device class, state class, diagnostic
+    ("total_energy", "Total energy", 123, 1000, "kWh", "energy", "total_increasing", False),
+    ("power_a", "Power A", 105, 10, "W", "power", "measurement", True),
+    ("current_a", "Current A", 106, 1000, "A", "current", "measurement", True),
+    ("voltage_a", "Voltage A", 107, 10, "V", "voltage", "measurement", True),
+    ("total_energy_a", "Total energy A", 108, 1000, "kWh", "energy", "total_increasing", False),
+    ("power_b", "Power B", 115, 10, "W", "power", "measurement", True),
+    ("current_b", "Current B", 116, 1000, "A", "current", "measurement", True),
+    ("voltage_b", "Voltage B", 117, 10, "V", "voltage", "measurement", True),
+    ("total_energy_b", "Total energy B", 118, 1000, "kWh", "energy", "total_increasing", False),
+]
+
+
+def state_meter(dps, dev):
+    out = {}
+    for key, _n, dp, div, *_ in METER_SENSORS:
+        v = dps.get(str(dp))
+        out[key] = v / div if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    return out
+
+
+def entities_meter(dev):
+    k = dev["key"]
+    out = []
+    for key, name, dp, _div, unit, dclass, sclass, diag in METER_SENSORS:
+        # force_update: a steady reading still counts as a fresh report
+        extra = {"device_class": dclass, "state_class": sclass, "unit_of_measurement": unit, "force_update": True}
+        if diag:
+            extra["entity_category"] = "diagnostic"
+        out.append(("sensor", key, f"sensor.{k}_{key}", name, extra, [dp]))
+    return out
+
+
 PROFILES = {
     "lock": (entities_lock, lambda dps, dev: state_lock(dps), command_lock),
     "plug": (entities_plug, state_plug, command_plug),
     "vacuum": (entities_vacuum, state_vacuum, command_vacuum),
     "thermostat": (entities_thermostat, state_thermostat, command_thermostat),
+    "meter": (entities_meter, state_meter, lambda what, val: None),  # read only
 }
 
 
