@@ -1,9 +1,9 @@
 name: Kiosk Keeper
-version: "1.0.1"
+version: "1.1.0"
 slug: kiosk_keeper
 url: https://github.com/jojoschauss/personal/tree/ha-apps
 description: >-
-  Keeps Fully Kiosk in front on the wall tablet (Surface Pro with FydeOS). Checks over
+  Keeps Fully Kiosk in front on the wall tablets (Surface Pro with FydeOS, garage Fire tablet). Checks over
   Android's network debugging which app is in front, and brings the kiosk back when it has
   been gone for a moment. A switch in Home Assistant pauses it, and it turns itself back on.
 arch:
@@ -22,6 +22,7 @@ options:
   check_seconds: 20
   grace_seconds: 40
   pause_minutes: 60
+  more_tablets: []
 schema:
   name: str
   host: str
@@ -30,3 +31,7 @@ schema:
   check_seconds: int(10,300)
   grace_seconds: int(10,900)
   pause_minutes: int(5,1440)
+  more_tablets:
+    - name: str
+      host: str
+      port: port?

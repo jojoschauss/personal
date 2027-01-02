@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Kiosk Keeper: keeps Fully Kiosk in front on the wall tablet.
+"""Kiosk Keeper: keeps Fully Kiosk in front on the wall tablets.
+
+The first tablet is set by the top options; more are listed under more_tablets. Each one gets
+its own connection, switch, button, status and counter, so one being away never holds up another.
 
 Why: on the Surface Pro (FydeOS) Fully Kiosk keeps running but gets pushed to the
 background, and stays there for hours until someone taps it. Home Assistant's Android
@@ -59,7 +62,13 @@ def component(text, package):
 
 
 class Keeper:
-    def __init__(self, opts, mq, device_factory, signer, now=time.time, sleep=None):
+    def __init__(self, opts, mq, device_factory, signer, now=time.time, sleep=None, ident=None):
+        # ident None = the first tablet: it keeps the topics, ids and entity names it always had
+        self.ident = ident
+        self.base = f"{BASE}/{ident}" if ident else BASE
+        self.uid = f"kiosk_keeper_{ident}" if ident else "kiosk_keeper"
+        self.slug = f"{ident}_kiosk" if ident else "surface_kiosk"
+        self.statefile = STATEFILE.replace(".json", f"_{ident}.json") if ident else STATEFILE
         self.o, self.mq, self.make_device, self.signer, self.now = opts, mq, device_factory, signer, now
         self.wake = threading.Event()
         self.sleep = sleep or (lambda s: (self.wake.wait(s), self.wake.clear()))
@@ -76,10 +85,13 @@ class Keeper:
         self.count, self.last_back, self.last_cause = 0, None, None
         self.load()
 
+    def log(self, *a):
+        log(f"[{self.o['name']}]", *a)
+
     # ------------------------------------------------------------ remembered over restarts
     def load(self):
         try:
-            with open(STATEFILE) as f:
+            with open(self.statefile) as f:
                 d = json.load(f)
             self.count, self.last_back = int(d.get("count", 0)), d.get("last_back")
             self.last_cause = d.get("last_cause")
@@ -88,10 +100,10 @@ class Keeper:
 
     def save(self):
         try:
-            with open(STATEFILE, "w") as f:
+            with open(self.statefile, "w") as f:
                 json.dump({"count": self.count, "last_back": self.last_back, "last_cause": self.last_cause}, f)
         except OSError as e:
-            log("could not save the counter:", e)
+            self.log("could not save the counter:", e)
 
     # ------------------------------------------------------------ tablet
     def connect(self):
@@ -105,12 +117,12 @@ class Keeper:
             self.asked_to_allow()
             raise
         self.dev = dev
-        log("connected to the tablet")
+        self.log("connected to the tablet")
         self.prepare()
 
     def asked_to_allow(self, *_):
         if self.status != ST_ALLOW:
-            log("waiting for someone to tap Allow on the tablet")
+            self.log("waiting for someone to tap Allow on the tablet")
         self.allow_asked = True
         self.set_status(ST_ALLOW)
 
@@ -122,13 +134,13 @@ class Keeper:
         want = self.o.get("package") or ""
         self.package = want if want in installed else "" if want else next((k for k in KNOWN if k in installed), "")
         if not self.package:
-            log("no kiosk app found on the tablet")
+            self.log("no kiosk app found on the tablet")
             return
         self.comp = component(self.sh(f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {self.package}"), self.package)
         # keep Android from putting the kiosk app to sleep
         self.sh(f"dumpsys deviceidle whitelist +{self.package}")
         self.sh(f"am set-standby-bucket {self.package} active")
-        log("kiosk app:", self.package, "start screen:", self.comp)
+        self.log("kiosk app:", self.package, "start screen:", self.comp)
 
     def drop(self):
         try:
@@ -144,7 +156,7 @@ class Keeper:
         self.screen = m.group(1) if m else None
 
     def bring_back(self, why):
-        log("bringing the kiosk back; in front was:", self.in_front or "nothing", "-", why)
+        self.log("bringing the kiosk back; in front was:", self.in_front or "nothing", "-", why)
         self.last_cause = self.in_front or "nothing (kiosk in the background or screen off)"
         self.set_status(ST_BACK)
         if self.comp:
@@ -152,7 +164,7 @@ class Keeper:
         else:
             out = self.sh(f"monkey -p {self.package} -c android.intent.category.LAUNCHER 1")
         if "Error" in out:
-            log("the tablet said:", out[:200])
+            self.log("the tablet said:", out[:200])
         self.sleep(6)
         self.look()
         return self.in_front == self.package
@@ -161,7 +173,7 @@ class Keeper:
     def step(self):
         t = self.now()
         if not self.enabled and t >= self.paused_until:
-            log("pause is over")
+            self.log("pause is over")
             self.enabled = True
             self.publish()
         if not self.enabled and not self.force:
@@ -206,7 +218,7 @@ class Keeper:
             if self.allow_asked:                  # no answer to the question yet: ask again soon
                 return 5
             if self.status != ST_AWAY:
-                log("lost the tablet:", type(e).__name__, str(e)[:160])
+                self.log("lost the tablet:", type(e).__name__, str(e)[:160])
             self.set_status(ST_AWAY)
             return RETRY_SECONDS
 
@@ -220,38 +232,38 @@ class Keeper:
         self.publish()
 
     def command(self, topic, payload):
-        if topic.endswith("/keep/set") and payload in ("ON", "OFF"):
+        if topic == f"{self.base}/keep/set" and payload in ("ON", "OFF"):
             self.enabled = payload == "ON"
             self.paused_until = 0.0 if self.enabled else self.now() + 60 * self.o["pause_minutes"]
-            log("keep open:", payload)
+            self.log("keep open:", payload)
             self.publish()
-        elif topic.endswith("/back/press"):
+        elif topic == f"{self.base}/back/press":
             self.force = True
         else:
             return
         self.wake.set()
 
     def announce(self):
-        dev = {"identifiers": ["kiosk_keeper"], "name": self.o["name"], "manufacturer": "Schauss House", "model": "Kiosk Keeper"}
+        dev = {"identifiers": [self.uid], "name": self.o["name"], "manufacturer": "Schauss House", "model": "Kiosk Keeper"}
         av = {"availability_topic": f"{BASE}/availability", "device": dev}
         ents = {
-            ("switch", "keep"): {"name": "Keep open", "default_entity_id": "switch.surface_kiosk_keep_open", "icon": "mdi:tablet-dashboard",
-                                 "command_topic": f"{BASE}/keep/set", "state_topic": f"{BASE}/state", "value_template": "{{ value_json.keep }}"},
-            ("button", "back"): {"name": "Bring back now", "default_entity_id": "button.surface_kiosk_bring_back_now", "icon": "mdi:open-in-app",
-                                 "command_topic": f"{BASE}/back/press"},
-            ("sensor", "status"): {"name": "Status", "default_entity_id": "sensor.surface_kiosk_status", "icon": "mdi:tablet-dashboard",
-                                   "state_topic": f"{BASE}/state", "value_template": "{{ value_json.status }}",
-                                   "json_attributes_topic": f"{BASE}/state"},
-            ("sensor", "count"): {"name": "Times brought back", "default_entity_id": "sensor.surface_kiosk_times_brought_back", "icon": "mdi:counter",
-                                  "state_class": "total_increasing", "state_topic": f"{BASE}/state", "value_template": "{{ value_json.brought_back }}"},
+            ("switch", "keep"): {"name": "Keep open", "default_entity_id": f"switch.{self.slug}_keep_open", "icon": "mdi:tablet-dashboard",
+                                 "command_topic": f"{self.base}/keep/set", "state_topic": f"{self.base}/state", "value_template": "{{ value_json.keep }}"},
+            ("button", "back"): {"name": "Bring back now", "default_entity_id": f"button.{self.slug}_bring_back_now", "icon": "mdi:open-in-app",
+                                 "command_topic": f"{self.base}/back/press"},
+            ("sensor", "status"): {"name": "Status", "default_entity_id": f"sensor.{self.slug}_status", "icon": "mdi:tablet-dashboard",
+                                   "state_topic": f"{self.base}/state", "value_template": "{{ value_json.status }}",
+                                   "json_attributes_topic": f"{self.base}/state"},
+            ("sensor", "count"): {"name": "Times brought back", "default_entity_id": f"sensor.{self.slug}_times_brought_back", "icon": "mdi:counter",
+                                  "state_class": "total_increasing", "state_topic": f"{self.base}/state", "value_template": "{{ value_json.brought_back }}"},
         }
         for (kind, key), cfg in ents.items():
-            self.mq.publish(f"homeassistant/{kind}/kiosk_keeper_{key}/config", json.dumps({**cfg, **av, "unique_id": f"kiosk_keeper_{key}"}), retain=True)
+            self.mq.publish(f"homeassistant/{kind}/{self.uid}_{key}/config", json.dumps({**cfg, **av, "unique_id": f"{self.uid}_{key}"}), retain=True)
         self.mq.publish(f"{BASE}/availability", "online", retain=True)
         self.publish()
 
     def publish(self):
-        self.mq.publish(f"{BASE}/state", json.dumps({
+        self.mq.publish(f"{self.base}/state", json.dumps({
             "keep": "ON" if self.enabled else "OFF", "status": self.status or "Starting", "in_front": self.in_front, "screen": self.screen,
             "brought_back": self.count, "last_brought_back": self.last_back, "last_cause": self.last_cause}), retain=True)
 
@@ -278,6 +290,20 @@ def make_signer():
     return PythonRSASigner(pub, priv)
 
 
+def tablets(opts):
+    """[(ident, options)]: the first tablet, then each one under more_tablets (timings shared)."""
+    shared = {k: v for k, v in opts.items() if k != "more_tablets"}
+    out, seen = [(None, shared)], set()
+    for t in opts.get("more_tablets") or []:
+        ident = re.sub(r"[^a-z0-9]+", "_", t["name"].lower()).strip("_")
+        if not ident or ident in seen:
+            log("skipped a tablet without a name of its own:", t["name"])
+            continue
+        seen.add(ident)
+        out.append((ident, {**shared, "package": "", "port": 5555, **t}))
+    return out
+
+
 def main():
     import paho.mqtt.client as mqtt
     from adb_shell.adb_device import AdbDeviceTcp
@@ -288,26 +314,41 @@ def main():
     if cfg.get("username"):
         mq.username_pw_set(cfg["username"], cfg.get("password"))
     mq.will_set(f"{BASE}/availability", "offline", retain=True)
-    keeper = Keeper(opts, mq, lambda h, p: AdbDeviceTcp(h, p, default_transport_timeout_s=10), make_signer())
+    signer = make_signer()
+    keepers = [Keeper(o, mq, lambda h, p: AdbDeviceTcp(h, p, default_transport_timeout_s=10), signer, ident=i) for i, o in tablets(opts)]
 
     def on_connect(client, userdata, flags, reason_code, properties=None):
         log("MQTT connected:", reason_code)
-        client.subscribe([(f"{BASE}/keep/set", 1), (f"{BASE}/back/press", 1)])
-        keeper.announce()
+        for k in keepers:
+            client.subscribe([(f"{k.base}/keep/set", 1), (f"{k.base}/back/press", 1)])
+            k.announce()
 
     mq.on_connect = on_connect
-    mq.on_message = lambda c, u, m: keeper.command(m.topic, m.payload.decode(errors="replace").strip().upper())
+
+    def on_message(c, u, m):
+        for k in keepers:
+            k.command(m.topic, m.payload.decode(errors="replace").strip().upper())
+
+    mq.on_message = on_message
     mq.reconnect_delay_set(1, 30)
     mq.connect_async(cfg["host"], int(cfg.get("port", 1883)), keepalive=60)
     mq.loop_start()
 
     def bye(*_):
-        keeper.stop = True
-        keeper.wake.set()
+        for k in keepers:
+            k.stop = True
+            k.wake.set()
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
-    keeper.run()
-    keeper.drop()
+    threads = [threading.Thread(target=k.run, daemon=True) for k in keepers]
+    for th in threads:
+        th.start()
+    while not keepers[0].stop:
+        time.sleep(1)
+    for th in threads:
+        th.join(3)
+    for k in keepers:
+        k.drop()
     mq.publish(f"{BASE}/availability", "offline", retain=True).wait_for_publish(2)
     mq.loop_stop()
 
